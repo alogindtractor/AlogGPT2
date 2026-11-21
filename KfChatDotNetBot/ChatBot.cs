@@ -258,6 +258,8 @@ public class ChatBot
             return;
         }
 
+        // The echo beat the error to it, so the message is up and there's nothing to retry
+        if (sentMessage.Status == SentMessageTrackerStatus.ResponseReceived) return;
         if (error.IsTransient && sentMessage.SendAttempts < 4)
         {
             _logger.Info($"Chat couldn't take message {sentMessage.Reference} right now ({error.Code}), will try it again");
@@ -271,12 +273,14 @@ public class ChatBot
 
     private async Task RetrySendAsync(SentMessageTrackerModel message)
     {
-        // Same nonce on purpose. If the first attempt did go through after all, the chat won't post it a second time
+        // Same nonce on purpose. If the first attempt did go through after all, the chat won't post it a second time.
+        // If it was rate limiting that got it refused, the chat client holds this back until that's blown over
         await Task.Delay(TimeSpan.FromSeconds(message.SendAttempts), _cancellationToken);
         message.SendAttempts++;
         if (message.Status != SentMessageTrackerStatus.WaitingForResponse || message.ClientNonce == null || RoomUuid == null) return;
         if (!await KfClient.SendMessageAsync(RoomUuid, message.Message, message.ClientNonce, _cancellationToken))
         {
+            _logger.Error($"Couldn't resend message {message.Reference}, giving up on it. Message was: {message.Message}");
             message.Status = SentMessageTrackerStatus.Lost;
         }
     }
@@ -390,7 +394,8 @@ public class ChatBot
     {
         var interval = (await SettingsProvider.GetValueAsync(BuiltIn.Keys.BotScheduledDeletionInterval)).ToType<int>();
         using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(interval));
-        var failures = new Dictionary<string, int>();
+        // Message reference -> how many goes it's had and when it's due another
+        var failures = new Dictionary<string, (int Attempts, DateTimeOffset RetryAt)>();
         while (await timer.WaitForNextTickAsync(_cancellationToken))
         {
             if (!KfClient.IsConnected())
@@ -405,6 +410,8 @@ public class ChatBot
             foreach (var deletion in _scheduledDeletions.ToList())
             {
                 if (deletion.DeleteAt > now) continue;
+                // Failed before and it isn't time for another go yet
+                if (failures.TryGetValue(deletion.Message.Reference, out var failure) && failure.RetryAt > DateTimeOffset.UtcNow) continue;
                 if (deletion.Message.ChatMessageUuid == null)
                 {
                     // Messages which were never going to be sent will never get an ID either
@@ -422,10 +429,13 @@ public class ChatBot
                 {
                     // Unlike Sneedchat this waits for the chat to say it's done, so we know if it needs another go
                     var result = await KfClient.DeleteMessageAsync(deletion.Message.ChatMessageUuid, ct: _cancellationToken);
-                    if (result.Status is ChatCommandStatus.TimedOut or ChatCommandStatus.NotConnected)
+                    if (result.Status is ChatCommandStatus.TimedOut or ChatCommandStatus.NotConnected or ChatCommandStatus.RateLimited)
                     {
                         _logger.Info($"Deletion of {deletion.Message.ChatMessageUuid} didn't go through ({result.Status}), leaving it in the queue");
                         if (GiveUpOnDeletion(failures, deletion.Message.Reference)) removals.Add(deletion);
+                        // The chat is telling us to slow down or isn't there at all. Throwing the rest of the queue at
+                        // it would only get the same answer, and being rate limited enough gets the bot kicked
+                        if (result.Status is ChatCommandStatus.RateLimited or ChatCommandStatus.NotConnected) break;
                         continue;
                     }
                 }
@@ -444,12 +454,25 @@ public class ChatBot
         }
     }
 
-    private bool GiveUpOnDeletion(Dictionary<string, int> failures, string reference)
+    /// <summary>
+    /// Note down that a scheduled deletion failed and work out when it gets its next go: 5 seconds later, then 10, 20
+    /// and 40. It used to be retried every tick, 20 times over, which is a lot of noise to make at a chat that's
+    /// already rate limiting the bot
+    /// </summary>
+    /// <returns>True if it's had all the goes it's getting and should be dropped from the queue</returns>
+    private bool GiveUpOnDeletion(Dictionary<string, (int Attempts, DateTimeOffset RetryAt)> failures, string reference)
     {
-        failures[reference] = failures.GetValueOrDefault(reference) + 1;
-        if (failures[reference] <= 20) return false;
-        _logger.Error($"Giving up on {reference} and removing it from the deletion queue");
-        return true;
+        var attempts = failures.GetValueOrDefault(reference).Attempts + 1;
+        if (attempts >= 5)
+        {
+            _logger.Error($"Giving up on {reference} after {attempts} attempts and removing it from the deletion queue");
+            return true;
+        }
+
+        var retryIn = TimeSpan.FromSeconds(5 * Math.Pow(2, attempts - 1));
+        failures[reference] = (attempts, DateTimeOffset.UtcNow + retryIn);
+        _logger.Info($"Will try deleting {reference} again in {retryIn.TotalSeconds:N0} seconds (attempt {attempts} of 5 failed)");
+        return false;
     }
 
     private async Task RefreshXfToken()

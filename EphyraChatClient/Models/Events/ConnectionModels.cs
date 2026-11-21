@@ -19,7 +19,7 @@ public class ChatDisconnectedModel
     public bool WasWelcomed { get; set; }
     /// <summary>
     /// WebSocket close code if there was one. Ephyra specific ones are 4001/4003 (session refused), 4004 (banned),
-    /// 4008 (we closed it over a missed pong), 4009 (stale) and 4010 (not permitted)
+    /// 4008 (we closed it as the host stopped answering pings), 4009 (stale) and 4010 (not permitted)
     /// </summary>
     public int? CloseCode { get; set; }
     public string? CloseDescription { get; set; }
@@ -70,6 +70,24 @@ public class ChatRoomJoinedModel
     /// what follows is the regular backlog
     /// </summary>
     public bool Resumed { get; set; }
+    /// <summary>The room's message of the day at the time of joining, null if nothing is pinned</summary>
+    public ChatMotdModel? Motd { get; set; }
+}
+
+/// <summary>
+/// A room's message of the day. In Ephyra that's one of the room's own messages pinned to the top of it
+/// </summary>
+public class ChatMotdModel
+{
+    public required string RoomUuid { get; set; }
+    /// <summary>The message that's pinned</summary>
+    public required string MessageUuid { get; set; }
+    /// <summary>The pinned message as rendered by the host</summary>
+    public string Html { get; set; } = string.Empty;
+    /// <summary>A cut down rendering meant for showing on one line. Files are plain links in this one</summary>
+    public string PreviewHtml { get; set; } = string.Empty;
+    /// <summary>Who wrote the pinned message (not who pinned it). Null if the host didn't say</summary>
+    public ChatPrincipalModel? Author { get; set; }
 }
 
 public class ChatRoomJoinFailedModel
@@ -103,7 +121,16 @@ public enum ChatCommandStatus
     /// <summary>Couldn't be sent as the chat isn't connected (or the link is frozen)</summary>
     NotConnected,
     /// <summary>Don't know the message's current state and the host wouldn't tell us</summary>
-    UnknownMessage
+    UnknownMessage,
+    /// <summary>
+    /// The host was rate limiting us and still was when the command timeout ran out. It was not applied, and the
+    /// client is holding back everything else it sends too, so give it a while before trying again
+    /// </summary>
+    RateLimited,
+    /// <summary>
+    /// An edit that was never sent as a newer edit (or a delete) of the same message was already waiting behind it
+    /// </summary>
+    Superseded
 }
 
 public class ChatCommandResultModel

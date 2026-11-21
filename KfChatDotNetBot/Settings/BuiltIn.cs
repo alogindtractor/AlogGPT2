@@ -580,7 +580,7 @@ public static class BuiltIn
         [BuiltInSetting("Bossman's super secret user ID on .us", SettingValueType.Text, "e2faee09-8ebb-4a22-8793-59aefc8191e5")]
         public static string ShuffleDotUsBmjUserId = "ShuffleDotUs.BmjUserId";
         [Obsolete]
-        [BuiltInSetting("LEGACY (Sneedchat), no longer used as Ephyra has no MOTD. UUID for the current MOTD message UUID", SettingValueType.Text)]
+        [BuiltInSetting("LEGACY (Sneedchat), no longer used as Ephyra tracks its own MOTD (a pinned message). UUID for the current MOTD message UUID", SettingValueType.Text)]
         public static string KiwiFarmsMotdUuid = "KiwiFarms.MotdUuid";
         [BuiltInSetting("Whether to delete the impersonation attempt instead of just calling it out", SettingValueType.Boolean, "false", BooleanRegex)]
         public static string BotDiscordImpersonationDeleteAttempt = "Bot.DiscordImpersonation.DeleteAttempt";

@@ -84,6 +84,19 @@ internal class MessageStateFrame : IOperationFrame
     public required string ChatOperationUuid { get; set; }
 }
 
+// {"t":"motd","chat_room_uuid":"...","chat_message_uuid":"...","chat_operation_uuid":"..."}
+// Pins a message as the room's message of the day. A null chat_message_uuid takes the pin down
+internal class SetMotdFrame : IOperationFrame
+{
+    [JsonPropertyName("t")] public string T => "motd";
+    [JsonPropertyName("chat_room_uuid")]
+    public required string ChatRoomUuid { get; set; }
+    [JsonPropertyName("chat_message_uuid")]
+    public string? ChatMessageUuid { get; set; }
+    [JsonPropertyName("chat_operation_uuid")]
+    public required string ChatOperationUuid { get; set; }
+}
+
 // {"t":"react","chat_message_uuid":"...","reaction_code":"reaction_7"}
 // A null reaction_code takes your reaction back
 internal class ReactFrame

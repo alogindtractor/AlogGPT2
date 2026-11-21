@@ -61,7 +61,12 @@ Migrations run automatically on startup via `Program.cs`.
    - Parses frames and emits typed events one at a time on a dedicated dispatcher thread, so handlers may block
    - Users are identified by principal UUID only. Rooms are UUIDs (`KiwiFarms.RoomUuid`)
    - Edits/deletes need the message's current state sequence. The client tracks it and `EditMessageAsync`/`DeleteMessageAsync` wait for the host's acknowledgement
-   - There are no whispers and no MOTD. Whisper-related members in the bot are `[Obsolete]` so usages show up as CS0618 warnings
+   - Paces what it sends (`CommandPacer`, one for posts and one for edits/deletes). On `rate_limited` it backs off (1s, 2s, 4s... up to 30s) and widens the gap between sends, then resends the edit/delete itself. `EditMessageAsync`/`DeleteMessageAsync` return `RateLimited` if the host is still refusing when the command timeout runs out
+   - Edits to one message that pile up are coalesced: only the newest is sent, the rest return `Superseded`
+   - Close 4010 `protocol_errors` (kicked for too many errors) is waited out and reconnected from, any other 4010 is final
+   - There are no whispers. Whisper-related members in the bot are `[Obsolete]` so usages show up as CS0618 warnings
+   - The MOTD is one of the room's messages pinned to the top. `SetMotdAsync` pins one (null takes it down), `GetMotd` has the current one and `OnMotdChanged` fires when it changes. The bot's `!admin motd <message uuid|clear>` uses it
+   - `OnPrincipalChanged` fires when somebody's name, avatar or badges change (`principal_changed` frame)
 
 2. **ChatBot** ([KfChatDotNetBot/ChatBot.cs](KfChatDotNetBot/ChatBot.cs)): Core bot orchestration
    - Subscribes to EphyraClient events

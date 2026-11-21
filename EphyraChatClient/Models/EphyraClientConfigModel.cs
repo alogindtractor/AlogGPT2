@@ -49,12 +49,24 @@ public class EphyraClientConfigModel
     public string CsrfField { get; set; } = "_xfToken";
     /// <summary>How often to ping the chat host. Web client does it every 30 seconds</summary>
     public TimeSpan PingInterval { get; set; } = TimeSpan.FromSeconds(30);
-    /// <summary>How long to wait for the pong before the connection is considered dead</summary>
+    /// <summary>
+    /// How long to wait after a ping before the connection is considered dead. Anything the host sends in that time
+    /// counts, it doesn't have to be the pong
+    /// </summary>
     public TimeSpan PongTimeout { get; set; } = TimeSpan.FromSeconds(10);
     public TimeSpan ConnectTimeout { get; set; } = TimeSpan.FromSeconds(30);
     public TimeSpan HttpTimeout { get; set; } = TimeSpan.FromSeconds(10);
     /// <summary>
-    /// How long edits and deletes wait for the chat host to acknowledge them before giving up
+    /// How long edits and deletes wait for the chat host to acknowledge them before giving up. Also the longest a
+    /// message will wait for its turn to be sent while the client is backing off from a rate limit
     /// </summary>
     public TimeSpan CommandTimeout { get; set; } = TimeSpan.FromSeconds(15);
+    /// <summary>
+    /// Smallest gap left between two messages, and between two edits/deletes (the host limits those separately, so
+    /// each has its own gap). The host's rate limits aren't published, so the client works them out: the gap doubles
+    /// every time the host says rate_limited and creeps back down to this once it's gone a while without saying it
+    /// </summary>
+    public TimeSpan MinCommandInterval { get; set; } = TimeSpan.FromMilliseconds(100);
+    /// <summary>The widest the gap between sends is allowed to get</summary>
+    public TimeSpan MaxCommandInterval { get; set; } = TimeSpan.FromSeconds(3);
 }

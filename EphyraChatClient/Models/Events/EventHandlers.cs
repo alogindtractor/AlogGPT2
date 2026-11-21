@@ -41,6 +41,19 @@ public class EventHandlers
 
     public delegate void OnSubtitleChangedEventHandler(object sender, string roomUuid, string? subtitle);
 
+    /// <summary>
+    /// A message was pinned as the room's message of the day, or the pin was taken down (motd is null). Pins from the
+    /// backlog come through here too, in the order they happened, so check the origin before announcing anything.
+    /// GetMotd() always has the current one
+    /// </summary>
+    public delegate void OnMotdChangedEventHandler(object sender, string roomUuid, ChatMotdModel? motd, ChatEntryOrigin origin);
+
+    /// <summary>
+    /// Somebody's display name, avatar or badges changed. Previous is what was known about them before, null if this
+    /// client had never come across them
+    /// </summary>
+    public delegate void OnPrincipalChangedEventHandler(object sender, ChatPrincipalModel principal, ChatPrincipalModel? previous);
+
     /// <summary>Every log entry regardless of kind, including the ones which also have an event of their own</summary>
     public delegate void OnEntryEventHandler(object sender, EntryFrame entry, ChatEntryOrigin origin);
 

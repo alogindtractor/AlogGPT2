@@ -589,15 +589,34 @@ public class SetMotd : ICommand
 
     public string? HelpText => null;
     public UserRight RequiredRight => UserRight.TrueAndHonest;
-    public TimeSpan Timeout => TimeSpan.FromSeconds(10);
+    // Has to outlast the chat client's command timeout, which is how long it waits for the host to confirm the pin
+    public TimeSpan Timeout => TimeSpan.FromSeconds(30);
     public RateLimitOptionsModel? RateLimitOptions => null;
     public bool WhisperCanInvoke => true;
     public async Task RunCommand(ChatBot botInstance, BotCommandMessageModel message, UserDbModel user, GroupCollection arguments, CancellationToken ctx)
     {
         var uuid = arguments["uuid"].Value;
-        // Ephyra has no MOTD (and no slash commands, this would just get posted as a message for all to see)
-        // TODO: Remove this command, or rework it if an equivalent ever turns up
-        _ = uuid;
-        await botInstance.ReplyToUser(message, $"{user.FormatUsername()}, the new chat doesn't have MOTDs", true);
+        if (botInstance.RoomUuid == null)
+        {
+            await botInstance.ReplyToUser(message, $"{user.FormatUsername()}, the bot has no room configured", true);
+            return;
+        }
+
+        // Ephyra's MOTD is one of the room's messages pinned to the top of it. Pinning nothing takes the pin down
+        var clear = uuid.ToLowerInvariant() is "clear" or "none" or "off";
+        if (!clear && !Guid.TryParse(uuid, out _))
+        {
+            await botInstance.ReplyToUser(message, $"{user.FormatUsername()}, that's not a message UUID. Use 'clear' to take the MOTD down", true);
+            return;
+        }
+
+        var result = await botInstance.KfClient.SetMotdAsync(botInstance.RoomUuid, clear ? null : uuid, ctx);
+        if (!result.Success)
+        {
+            await botInstance.ReplyToUser(message, $"{user.FormatUsername()}, chat wouldn't change the MOTD: {result.Code ?? result.Status.ToString()}", true);
+            return;
+        }
+
+        await botInstance.ReplyToUser(message, $"{user.FormatUsername()}, {(clear ? "took the MOTD down" : $"set MOTD to {uuid}")}", true);
     }
 }

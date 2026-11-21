@@ -94,6 +94,18 @@ public partial class EphyraClient
     }
 
     /// <summary>
+    /// The room's message of the day, which is one of its messages pinned to the top. Null if nothing is pinned or the
+    /// room hasn't been joined yet
+    /// </summary>
+    public ChatMotdModel? GetMotd(string roomUuid)
+    {
+        lock (_stateLock)
+        {
+            return _rooms.TryGetValue(roomUuid, out var room) ? room.Motd : null;
+        }
+    }
+
+    /// <summary>
     /// Look up anyone this client has come across, whether through a presence list or because they posted
     /// </summary>
     public ChatPrincipalModel? FindPrincipal(string principalUuid)
@@ -140,7 +152,10 @@ public partial class EphyraClient
     /// <param name="body">BBCode</param>
     /// <param name="clientNonce">From <see cref="NewClientNonce"/>. Sending the same nonce again is safe, the host posts it once</param>
     /// <param name="ct">Cancellation token</param>
-    /// <returns>False if it couldn't be sent: not connected, not in the room, link frozen or the message is too big</returns>
+    /// <returns>
+    /// False if it couldn't be sent: not connected, not in the room, link frozen, the message is too big, or the host
+    /// is rate limiting us and it would have had to wait longer than the command timeout for its turn
+    /// </returns>
     public async Task<bool> SendMessageAsync(string roomUuid, string body, string clientNonce, CancellationToken ct = default)
     {
         if (!IsJoined(roomUuid))
@@ -150,7 +165,9 @@ public partial class EphyraClient
         }
 
         _logger.Debug($"Sending '{body}' to {roomUuid} with nonce {clientNonce}");
-        return await SendFrameAsync(new SendFrame { ChatRoomUuid = roomUuid, Body = body, ClientNonce = clientNonce }, ct);
+        var outcome = await SendPacedAsync(new SendFrame { ChatRoomUuid = roomUuid, Body = body, ClientNonce = clientNonce },
+            DateTime.UtcNow + _config.CommandTimeout, ct);
+        return outcome == SendOutcome.Sent;
     }
 
     /// <summary>
@@ -174,7 +191,7 @@ public partial class EphyraClient
             Reason = reason,
             NotifyAuthor = notifyAuthor,
             ChatOperationUuid = operationUuid
-        }, ct);
+        }, true, ct);
     }
 
     /// <summary>
@@ -192,7 +209,7 @@ public partial class EphyraClient
             Reason = reason,
             NotifyAuthor = notifyAuthor,
             ChatOperationUuid = operationUuid
-        }, ct);
+        }, false, ct);
     }
 
     /// <summary>
@@ -210,7 +227,34 @@ public partial class EphyraClient
             Reason = reason,
             NotifyAuthor = notifyAuthor,
             ChatOperationUuid = operationUuid
-        }, ct);
+        }, false, ct);
+    }
+
+    /// <summary>
+    /// Pin a message as the room's message of the day, or take the pin down. Waits for the host to confirm. Needs
+    /// the permission to do so, and only listed rooms have one (side rooms don't)
+    /// </summary>
+    /// <param name="roomUuid">Room to set it for</param>
+    /// <param name="messageUuid">A message in that room which hasn't been deleted. Null takes the current pin down</param>
+    /// <param name="ct">Cancellation token</param>
+    public async Task<ChatCommandResultModel> SetMotdAsync(string roomUuid, string? messageUuid, CancellationToken ct = default)
+    {
+        if (!IsConnected())
+        {
+            return new ChatCommandResultModel { Status = ChatCommandStatus.NotConnected, MessageUuid = messageUuid };
+        }
+
+        _logger.Debug($"Setting the MOTD of {roomUuid} to {messageUuid ?? "nothing"}");
+        var result = await ExecuteOperationAsync(new SetMotdFrame
+        {
+            ChatRoomUuid = roomUuid, ChatMessageUuid = messageUuid, ChatOperationUuid = Guid.NewGuid().ToString()
+        }, messageUuid, ct);
+        if (!result.Success)
+        {
+            _logger.Error($"Couldn't set the MOTD of {roomUuid}. Status => {result.Status}; Code => {result.Code}");
+        }
+
+        return result;
     }
 
     /// <summary>
@@ -220,22 +264,49 @@ public partial class EphyraClient
     /// <param name="messageUuid">Message to react to</param>
     /// <param name="reactionCode">Something like reaction_7. Null takes your reaction back</param>
     /// <param name="ct">Cancellation token</param>
-    public Task<bool> ReactAsync(string messageUuid, string? reactionCode, CancellationToken ct = default)
+    public async Task<bool> ReactAsync(string messageUuid, string? reactionCode, CancellationToken ct = default)
     {
         _logger.Debug($"Reacting to {messageUuid} with {reactionCode}");
-        return SendFrameAsync(new ReactFrame { ChatMessageUuid = messageUuid, ReactionCode = reactionCode }, ct);
+        var outcome = await SendPacedAsync(new ReactFrame { ChatMessageUuid = messageUuid, ReactionCode = reactionCode },
+            DateTime.UtcNow + _config.CommandTimeout, ct);
+        return outcome == SendOutcome.Sent;
     }
 
     private async Task<ChatCommandResultModel> RunMessageOperationAsync(string messageUuid,
-        Func<long, string, IOperationFrame> frameFactory, CancellationToken ct)
+        Func<long, string, IOperationFrame> frameFactory, bool supersedable, CancellationToken ct)
     {
         if (!IsConnected())
         {
             return new ChatCommandResultModel { Status = ChatCommandStatus.NotConnected, MessageUuid = messageUuid };
         }
 
-        // Each operation needs the state sequence the previous one left behind, so one at a time per message
-        using var _ = await _messageLocks.AcquireAsync(messageUuid, ct);
+        var ticket = _latestChange.AddOrUpdate(messageUuid, 1, (_, latest) => latest + 1);
+        try
+        {
+            // Each operation needs the state sequence the previous one left behind, so one at a time per message
+            using var _ = await _messageLocks.AcquireAsync(messageUuid, ct);
+            // Something that edits a message faster than the host takes the edits (or while we're backing off from a
+            // rate limit) ends up with a queue of them. Only the newest matters, the rest would just be overwritten
+            // a moment later, and sending them anyway is what gets us rate limited in the first place. The entry is
+            // gone once the newest change has been through, so not finding one means the same thing
+            if (supersedable && (!_latestChange.TryGetValue(messageUuid, out var latest) || latest != ticket))
+            {
+                _logger.Debug($"Not sending an edit of {messageUuid} as there's a newer change waiting behind it");
+                return new ChatCommandResultModel { Status = ChatCommandStatus.Superseded, MessageUuid = messageUuid };
+            }
+
+            return await RunMessageOperationLockedAsync(messageUuid, frameFactory, ct);
+        }
+        finally
+        {
+            // Only goes if nothing newer has come along since
+            _latestChange.TryRemove(new KeyValuePair<string, long>(messageUuid, ticket));
+        }
+    }
+
+    private async Task<ChatCommandResultModel> RunMessageOperationLockedAsync(string messageUuid,
+        Func<long, string, IOperationFrame> frameFactory, CancellationToken ct)
+    {
         var result = new ChatCommandResultModel { Status = ChatCommandStatus.UnknownMessage, MessageUuid = messageUuid };
         for (var attempt = 0; attempt < 2; attempt++)
         {
@@ -278,41 +349,73 @@ public partial class EphyraClient
         return result;
     }
 
-    private async Task<ChatCommandResultModel> ExecuteOperationAsync(IOperationFrame frame, string messageUuid, CancellationToken ct)
+    private async Task<ChatCommandResultModel> ExecuteOperationAsync(IOperationFrame frame, string? messageUuid, CancellationToken ct)
     {
         var operation = new PendingOperation(frame);
         _operations[frame.ChatOperationUuid] = operation;
         try
         {
-            if (!await SendFrameAsync(frame, ct))
-            {
-                return new ChatCommandResultModel { Status = ChatCommandStatus.NotConnected, MessageUuid = messageUuid };
-            }
-
             var deadline = DateTime.UtcNow + _config.CommandTimeout;
-            var slice = TimeSpan.FromSeconds(3);
-            while (!operation.Completion.Task.IsCompleted)
+            // Whether the host is known not to have applied the operation as things stand
+            var turnedAway = false;
+            var sent = await SendOperationAsync(operation, false, deadline, ct);
+            if (sent != SendOutcome.Sent) return OperationNotSent(sent, messageUuid);
+            // How long to go without hearing anything before asking the host what happened to it
+            var silence = TimeSpan.FromSeconds(3);
+            // How long to leave it before asking again after the host said it was having trouble
+            var pause = TimeSpan.FromSeconds(1);
+            while (operation.Reply == null)
             {
                 var remaining = deadline - DateTime.UtcNow;
-                if (remaining <= TimeSpan.Zero)
+                if (remaining <= TimeSpan.Zero) return OperationGaveUp(turnedAway, messageUuid);
+                var signal = await NextOperationSignalAsync(operation, remaining < silence ? remaining : silence, ct);
+                // Anything sent this close to the deadline wouldn't get its answer in time anyway. This is also what
+                // stops the tail end of the timeout turning into a burst of queries
+                var worthSending = deadline - DateTime.UtcNow > TimeSpan.FromSeconds(1);
+                switch (signal)
                 {
-                    return new ChatCommandResultModel
-                    {
-                        Status = ChatCommandStatus.TimedOut, MessageUuid = messageUuid, Code = operation.LastTransientCode
-                    };
+                    case PendingOperation.Completed:
+                        continue;
+                    case null:
+                        // Nothing at all. The ack may have gone missing or the host may be sitting on it ("pending")
+                        if (!worthSending) continue;
+                        silence *= 2;
+                        sent = await SendOperationAsync(operation, true, deadline, ct);
+                        break;
+                    case ErrorCodes.OperationNotFound:
+                        // We asked after it and the host has never heard of it, so it never arrived
+                        turnedAway = true;
+                        if (!worthSending) continue;
+                        sent = await SendOperationAsync(operation, false, deadline, ct);
+                        break;
+                    case ErrorCodes.RateLimited when !operation.AwaitingQuery:
+                        // Turned away at the door, so it definitely wasn't applied. Sending it again means waiting for
+                        // a turn, and turns aren't being handed out until the back-off is over
+                        turnedAway = true;
+                        if (!worthSending) continue;
+                        sent = await SendOperationAsync(operation, false, deadline, ct);
+                        break;
+                    default:
+                        // The host had trouble with it (or with us asking after it) and there's no telling whether it
+                        // was applied. Give it a moment that gets longer every time, then ask
+                        if (!operation.AwaitingQuery) turnedAway = false;
+                        var wait = deadline - DateTime.UtcNow - TimeSpan.FromSeconds(1);
+                        if (wait <= TimeSpan.Zero) continue;
+                        await Task.Delay(wait < pause ? wait : pause, ct);
+                        pause *= 2;
+                        if (operation.Reply != null) continue;
+                        sent = await SendOperationAsync(operation, true, deadline, ct);
+                        break;
                 }
 
-                var finished = await Task.WhenAny(operation.Completion.Task, Task.Delay(remaining < slice ? remaining : slice, ct));
-                if (finished == operation.Completion.Task) break;
-                ct.ThrowIfCancellationRequested();
-                // Nothing yet. The ack may have gone missing, the host may be sitting on it ("pending") or it was
-                // rate limited. Asking is safe in every case, and if the host never got it the answer is
-                // operation_not_found which makes HandleError send it again
-                operation.Queried = true;
-                await SendFrameAsync(new QueryOperationFrame { ChatOperationUuid = frame.ChatOperationUuid }, ct);
+                if (sent == SendOutcome.NotConnected && operation.Reply == null) return OperationNotSent(sent, messageUuid);
+                // Its turn wouldn't come before the deadline, and the host is known not to have applied it, so there's
+                // nothing to hang around for. If it isn't known, the loop waits out what's left in case an answer to
+                // something sent earlier still turns up
+                if (sent == SendOutcome.RateLimited && turnedAway) return OperationGaveUp(true, messageUuid);
             }
 
-            var reply = await operation.Completion.Task;
+            var reply = operation.Reply;
             if (reply.Ack != null)
             {
                 return new ChatCommandResultModel
@@ -346,6 +449,77 @@ public partial class EphyraClient
         {
             _operations.TryRemove(frame.ChatOperationUuid, out _);
         }
+    }
+
+    // Send an operation, or a query asking what became of it, when its turn comes
+    private async Task<SendOutcome> SendOperationAsync(PendingOperation operation, bool query, DateTime deadline, CancellationToken ct)
+    {
+        // Leave room for the answer to make it back before the deadline
+        var sendBy = deadline - TimeSpan.FromSeconds(1);
+        if (!await _operationPacer.WaitAsync(sendBy, ct)) return SendOutcome.RateLimited;
+        // The answer may have turned up while this was waiting for its turn
+        if (operation.Reply != null) return SendOutcome.Sent;
+        operation.AwaitingQuery = query;
+        object frame = query ? new QueryOperationFrame { ChatOperationUuid = operation.Frame.ChatOperationUuid } : operation.Frame;
+        return await SendFrameAsync(frame, ct) ? SendOutcome.Sent : SendOutcome.NotConnected;
+    }
+
+    // What the host has to say about an operation next. Null if it says nothing for the whole of the timeout
+    private static async Task<string?> NextOperationSignalAsync(PendingOperation operation, TimeSpan timeout, CancellationToken ct)
+    {
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cts.CancelAfter(timeout);
+        try
+        {
+            return await operation.Signals.Reader.ReadAsync(cts.Token);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return null;
+        }
+    }
+
+    private static ChatCommandResultModel OperationNotSent(SendOutcome outcome, string? messageUuid)
+    {
+        return outcome == SendOutcome.RateLimited
+            ? new ChatCommandResultModel { Status = ChatCommandStatus.RateLimited, MessageUuid = messageUuid, Code = ErrorCodes.RateLimited }
+            : new ChatCommandResultModel { Status = ChatCommandStatus.NotConnected, MessageUuid = messageUuid };
+    }
+
+    private static ChatCommandResultModel OperationGaveUp(bool turnedAway, string? messageUuid)
+    {
+        // Turned away is a definite no. Anything else and it might have been applied without us hearing about it
+        return turnedAway
+            ? new ChatCommandResultModel { Status = ChatCommandStatus.RateLimited, MessageUuid = messageUuid, Code = ErrorCodes.RateLimited }
+            : new ChatCommandResultModel { Status = ChatCommandStatus.TimedOut, MessageUuid = messageUuid };
+    }
+
+    private enum SendOutcome
+    {
+        Sent,
+        // Not connected, link frozen or the frame is too big
+        NotConnected,
+        // Its turn to be sent wouldn't have come round in time
+        RateLimited
+    }
+
+    /// <summary>
+    /// Send a post or a reaction when its turn comes round. Operations have a queue of their own, see
+    /// <see cref="SendOperationAsync"/>
+    /// </summary>
+    /// <param name="frame">Frame to send</param>
+    /// <param name="deadline">Give up if its turn hasn't come by then, which only happens while backing off from a rate limit</param>
+    /// <param name="ct">Cancellation token</param>
+    private async Task<SendOutcome> SendPacedAsync(object frame, DateTime deadline, CancellationToken ct)
+    {
+        if (_connection is not { Welcomed: true }) return SendOutcome.NotConnected;
+        if (!await _postPacer.WaitAsync(deadline, ct))
+        {
+            _logger.Error($"Not sending {frame.GetType().Name} as the chat host is rate limiting us and its turn wouldn't come for more than {_config.CommandTimeout.TotalSeconds:N0} seconds");
+            return SendOutcome.RateLimited;
+        }
+
+        return await SendFrameAsync(frame, ct) ? SendOutcome.Sent : SendOutcome.NotConnected;
     }
 
     private async Task<bool> SendFrameAsync(object frame, CancellationToken ct = default)

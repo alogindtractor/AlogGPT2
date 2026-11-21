@@ -44,6 +44,28 @@ public class JoinedFrame
     // Only sent for side rooms
     [JsonPropertyName("members")]
     public List<PrincipalFrame>? Members { get; set; }
+    // The room's pinned message, if it has one. Side rooms never do
+    [JsonPropertyName("chat_room_motd")]
+    public RoomMotdFrame? ChatRoomMotd { get; set; }
+}
+
+// The message of the day, which is one of the room's messages pinned to the top of it. A chat_room_motd_set entry
+// carries these same properties directly on the entry. No chat_message_uuid means there's no pin
+public class RoomMotdFrame
+{
+    [JsonPropertyName("chat_message_uuid")]
+    public string? ChatMessageUuid { get; set; }
+    [JsonPropertyName("chat_room_motd_html")]
+    public string? ChatRoomMotdHtml { get; set; }
+    // Cut down version for showing on one line, files are just links in this one
+    [JsonPropertyName("chat_room_motd_preview_html")]
+    public string? ChatRoomMotdPreviewHtml { get; set; }
+    [JsonPropertyName("author_principal_uuid")]
+    public string? AuthorPrincipalUuid { get; set; }
+    [JsonPropertyName("author_display_name")]
+    public string? AuthorDisplayName { get; set; }
+    [JsonPropertyName("author_avatar_url")]
+    public string? AuthorAvatarUrl { get; set; }
 }
 
 // {"t":"left","chat_room_uuid":"...","reason":"..."}
@@ -67,6 +89,8 @@ public class RoomFrame
 // {"t":"presence","chat_room_uuid":"...","principals":[{"principal_uuid":"...","display_name":"Null",
 //  "avatar_url":"https://kiwifarms.net/data/avatars/m/0/1.avif?1793536131","badges":["green","hidden","primary"]}]}
 // Note this is always the whole list for the room, never a delta
+// A single principal on its own also turns up as {"t":"principal_changed","principal_uuid":"...",...} when somebody's
+// name, avatar or badges change. That one isn't tied to a room
 public class PresenceFrame
 {
     [JsonPropertyName("chat_room_uuid")]
@@ -148,6 +172,16 @@ public class EntryFrame
     // chat_room_subtitle_set
     [JsonPropertyName("chat_room_subtitle")]
     public string? ChatRoomSubtitle { get; set; }
+    // chat_room_motd_set, along with chat_message_uuid and author_principal_uuid above. No chat_message_uuid means
+    // the pin was taken down
+    [JsonPropertyName("chat_room_motd_html")]
+    public string? ChatRoomMotdHtml { get; set; }
+    [JsonPropertyName("chat_room_motd_preview_html")]
+    public string? ChatRoomMotdPreviewHtml { get; set; }
+    [JsonPropertyName("author_display_name")]
+    public string? AuthorDisplayName { get; set; }
+    [JsonPropertyName("author_avatar_url")]
+    public string? AuthorAvatarUrl { get; set; }
     // chat_side_room_member_added / chat_side_room_member_left
     [JsonPropertyName("display_name")]
     public string? DisplayName { get; set; }
@@ -165,6 +199,7 @@ public static class EntryKinds
     public const string MessagePurged = "chat_message_purged";
     public const string MessageReactionSet = "chat_message_reaction_set";
     public const string RoomSubtitleSet = "chat_room_subtitle_set";
+    public const string RoomMotdSet = "chat_room_motd_set";
     public const string SanctionApplied = "chat_sanction_applied";
     public const string SanctionLifted = "chat_sanction_lifted";
     public const string SideRoomMemberAdded = "chat_side_room_member_added";

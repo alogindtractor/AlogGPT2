@@ -34,6 +34,8 @@ public partial class EphyraClient : IAsyncDisposable
     private const int ChallengeStatusCode = 203;
     // Close code the web client uses when the host stops answering pings
     private const int PongTimeoutCloseCode = 4008;
+    // What a 4010 close says when it's for racking up errors and not for something we aren't allowed to do
+    private const string ProtocolErrorsCloseDescription = "protocol_errors";
 
     public event EventHandlers.OnConnectedEventHandler? OnConnected;
     public event EventHandlers.OnDisconnectedEventHandler? OnDisconnected;
@@ -52,6 +54,8 @@ public partial class EphyraClient : IAsyncDisposable
     public event EventHandlers.OnMessageDeletedEventHandler? OnMessageDeleted;
     public event EventHandlers.OnReactionEventHandler? OnReaction;
     public event EventHandlers.OnSubtitleChangedEventHandler? OnSubtitleChanged;
+    public event EventHandlers.OnMotdChangedEventHandler? OnMotdChanged;
+    public event EventHandlers.OnPrincipalChangedEventHandler? OnPrincipalChanged;
     public event EventHandlers.OnEntryEventHandler? OnEntry;
     public event EventHandlers.OnErrorEventHandler? OnError;
     public event EventHandlers.OnUnknownFrameEventHandler? OnUnknownFrame;
@@ -110,6 +114,13 @@ public partial class EphyraClient : IAsyncDisposable
     private readonly ConcurrentDictionary<string, PendingOperation> _operations = new(StringComparer.OrdinalIgnoreCase);
     private readonly MessageStateCache _messageStates = new();
     private readonly KeyedLock _messageLocks = new();
+    // Message UUID -> number of the newest edit/delete/restore asked for. An edit that finds a higher number than its
+    // own when its turn comes has been overtaken and doesn't need sending
+    private readonly ConcurrentDictionary<string, long> _latestChange = new(StringComparer.OrdinalIgnoreCase);
+    // The host limits posting and changing messages separately (it carries on taking posts while it's refusing
+    // edits), so they're paced separately too. Otherwise a game that edits too fast would stop the bot from talking
+    private readonly CommandPacer _postPacer;
+    private readonly CommandPacer _operationPacer;
 
     private readonly Channel<(Action Handler, long QueuedTicks)> _events =
         Channel.CreateUnbounded<(Action Handler, long QueuedTicks)>(new UnboundedChannelOptions { SingleReader = true });
@@ -122,7 +133,8 @@ public partial class EphyraClient : IAsyncDisposable
         public readonly CancellationTokenSource Cts = cts;
         public volatile bool Welcomed;
         public DateTime WelcomedAt;
-        public long LastPongTicks;
+        // When anything at all last came in on this socket
+        public long LastFrameTicks;
         // Set when we're the ones who killed it, so the disconnect can be reported with the right code
         public int? LocalCloseCode;
         public string? LocalCloseDescription;
@@ -156,14 +168,29 @@ public partial class EphyraClient : IAsyncDisposable
         public long? ReplayThrough;
         public bool ReplayIsHistory;
         public Dictionary<string, ChatPrincipalModel> Presence = new(StringComparer.OrdinalIgnoreCase);
+        // The pinned message, null if there isn't one
+        public ChatMotdModel? Motd;
     }
 
     private class PendingOperation(IOperationFrame frame)
     {
+        // Signal that the operation is finished one way or the other and Reply has the answer
+        public const string Completed = "completed";
+
         public readonly IOperationFrame Frame = frame;
-        public readonly TaskCompletionSource<OperationReply> Completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public volatile bool Queried;
-        public volatile string? LastTransientCode;
+        // Things the host said about the operation which the one waiting on it has to act on. Error codes, or Completed
+        public readonly Channel<string> Signals = Channel.CreateUnbounded<string>();
+        // Whether the last thing sent about the operation was a query_operation as opposed to the operation itself.
+        // An error means something different depending on which of the two it's answering
+        public volatile bool AwaitingQuery;
+        private OperationReply? _reply;
+
+        public OperationReply? Reply => Volatile.Read(ref _reply);
+
+        public void Complete(OperationReply reply)
+        {
+            if (Interlocked.CompareExchange(ref _reply, reply, null) == null) Signals.Writer.TryWrite(Completed);
+        }
     }
 
     private record OperationReply(CommandAckFrame? Ack, string? ErrorCode);
@@ -171,6 +198,8 @@ public partial class EphyraClient : IAsyncDisposable
     public EphyraClient(EphyraClientConfigModel config)
     {
         _config = config;
+        _postPacer = new CommandPacer(config.MinCommandInterval, config.MaxCommandInterval);
+        _operationPacer = new CommandPacer(config.MinCommandInterval, config.MaxCommandInterval);
         LoadCookies(config.Cookies);
         _ = Task.Run(DispatchEventsAsync);
     }
@@ -439,6 +468,7 @@ public partial class EphyraClient : IAsyncDisposable
         var admissionTried = false;
         var challengeTried = false;
         var staleRetries = 0;
+        var protocolErrorKicks = 0;
         var readmittedAfter4003 = false;
         while (!ct.IsCancellationRequested)
         {
@@ -453,6 +483,8 @@ public partial class EphyraClient : IAsyncDisposable
                     staleRetries = 0;
                     readmittedAfter4003 = false;
                 }
+
+                if (end.WelcomedFor > TimeSpan.FromMinutes(10)) protocolErrorKicks = 0;
             }
 
             var forced = Interlocked.Exchange(ref _forceReconnect, 0) == 1;
@@ -472,6 +504,17 @@ public partial class EphyraClient : IAsyncDisposable
             {
                 case 4004:
                     haltReason = "banned";
+                    break;
+                case 4010 when end.CloseDescription == ProtocolErrorsCloseDescription && protocolErrorKicks < 3:
+                    // Not a ban. The host hangs up when a connection racks up too many errors, which is what happens
+                    // if it rate limits us and we keep at it. The web client gives up here as it's got a person to
+                    // reload the page. We sit it out, come back and go a lot easier on it
+                    protocolErrorKicks++;
+                    admissionTried = false;
+                    delay = TimeSpan.FromSeconds(30 * Math.Pow(2, protocolErrorKicks - 1) + Random.Shared.NextDouble() * 10);
+                    _postPacer.RateLimited();
+                    _operationPacer.RateLimited();
+                    _logger.Error($"Chat host hung up on us for causing too many errors ({protocolErrorKicks} time(s) in a row now)");
                     break;
                 case 4010:
                     haltReason = "not_permitted";
@@ -729,6 +772,7 @@ public partial class EphyraClient : IAsyncDisposable
             } while (!result.EndOfMessage);
 
             LastPacketReceived = DateTime.UtcNow;
+            Interlocked.Exchange(ref connection.LastFrameTicks, LastPacketReceived.Ticks);
             if (result.MessageType != WebSocketMessageType.Text) continue;
             try
             {
@@ -756,8 +800,10 @@ public partial class EphyraClient : IAsyncDisposable
                 // While frozen etc. the ping still goes out. If it can't be sent at all the receive loop will notice soon enough
                 if (!await SendFrameAsync(new PingFrame(), ct)) continue;
                 await Task.Delay(_config.PongTimeout, ct);
-                if (Interlocked.Read(ref connection.LastPongTicks) >= sentAt) continue;
-                _logger.Error($"No pong from the chat host within {_config.PongTimeout.TotalSeconds:N0} seconds, dropping the connection");
+                // Anything that came in since counts as an answer, same as the web client. The pong itself can be
+                // stuck behind a big replay, and a socket that's still delivering frames isn't dead
+                if (Interlocked.Read(ref connection.LastFrameTicks) >= sentAt) continue;
+                _logger.Error($"Nothing from the chat host within {_config.PongTimeout.TotalSeconds:N0} seconds of a ping, dropping the connection");
                 connection.LocalCloseCode = PongTimeoutCloseCode;
                 connection.LocalCloseDescription = "Pong timeout";
                 connection.Socket.Abort();
@@ -811,7 +857,7 @@ public partial class EphyraClient : IAsyncDisposable
 
         foreach (var operation in _operations.Values)
         {
-            operation.Completion.TrySetResult(new OperationReply(null, "disconnected"));
+            operation.Complete(new OperationReply(null, "disconnected"));
         }
     }
 
@@ -1027,7 +1073,7 @@ public partial class EphyraClient : IAsyncDisposable
         switch (type)
         {
             case "pong":
-                Interlocked.Exchange(ref connection.LastPongTicks, DateTime.UtcNow.Ticks);
+                // Nothing to do, the receive loop already noted that something came in
                 return;
             case "welcome":
                 HandleWelcome(connection, root.Deserialize<WelcomeFrame>(JsonOptions)!);
@@ -1043,6 +1089,9 @@ public partial class EphyraClient : IAsyncDisposable
                 return;
             case "presence":
                 HandlePresence(root.Deserialize<PresenceFrame>(JsonOptions)!);
+                return;
+            case "principal_changed":
+                HandlePrincipalChanged(root.Deserialize<PrincipalFrame>(JsonOptions)!);
                 return;
             case "entry":
                 HandleEntry(root.Deserialize<EntryFrame>(JsonOptions)!);
@@ -1138,10 +1187,15 @@ public partial class EphyraClient : IAsyncDisposable
     private void HandleJoined(JoinedFrame frame)
     {
         bool resumed;
+        var pin = frame.ChatRoomMotd;
+        var motd = BuildMotd(frame.ChatRoomUuid, pin?.ChatMessageUuid, pin?.ChatRoomMotdHtml, pin?.ChatRoomMotdPreviewHtml,
+            pin?.AuthorPrincipalUuid, pin?.AuthorDisplayName, pin?.AuthorAvatarUrl);
         lock (_stateLock)
         {
             var room = GetRoom(frame.ChatRoomUuid);
             resumed = room.Joining && room.JoinSentWithCursor;
+            // The join says what's pinned right now. Any pins in the replay that follows are older than this or the same
+            room.Motd = motd;
             room.Joined = true;
             room.Joining = false;
             room.JoinFailures = 0;
@@ -1152,12 +1206,40 @@ public partial class EphyraClient : IAsyncDisposable
             if (frame.HeadSeq == 0 && room.LastSeq == null) room.LastSeq = 0;
         }
 
-        _logger.Info($"Joined {frame.ChatRoomUuid} ({frame.ChatRoomKind}), head sequence is {frame.HeadSeq}, resumed => {resumed}");
+        _logger.Info($"Joined {frame.ChatRoomUuid} ({frame.ChatRoomKind}), head sequence is {frame.HeadSeq}, resumed => {resumed}, " +
+                     $"pinned message => {motd?.MessageUuid ?? "none"}");
         if (frame.Members != null) Remember(frame.Members);
         Raise(() => OnRoomJoined?.Invoke(this, new ChatRoomJoinedModel
         {
-            RoomUuid = frame.ChatRoomUuid, RoomKind = frame.ChatRoomKind, HeadSeq = frame.HeadSeq, Resumed = resumed
+            RoomUuid = frame.ChatRoomUuid, RoomKind = frame.ChatRoomKind, HeadSeq = frame.HeadSeq, Resumed = resumed, Motd = motd
         }));
+    }
+
+    private ChatMotdModel? BuildMotd(string roomUuid, string? messageUuid, string? html, string? previewHtml,
+        string? authorUuid, string? authorName, string? authorAvatar)
+    {
+        if (string.IsNullOrEmpty(messageUuid)) return null;
+        ChatPrincipalModel? author = null;
+        if (!string.IsNullOrEmpty(authorUuid))
+        {
+            _directory.TryGetValue(authorUuid, out var known);
+            author = new ChatPrincipalModel
+            {
+                PrincipalUuid = authorUuid,
+                DisplayName = authorName ?? known?.DisplayName ?? string.Empty,
+                AvatarUrl = ToUri(authorAvatar) ?? known?.AvatarUrl,
+                Badges = known?.Badges ?? []
+            };
+        }
+
+        return new ChatMotdModel
+        {
+            RoomUuid = roomUuid,
+            MessageUuid = messageUuid,
+            Html = html ?? string.Empty,
+            PreviewHtml = previewHtml ?? html ?? string.Empty,
+            Author = author
+        };
     }
 
     private void HandleLeft(LeftFrame frame)
@@ -1211,6 +1293,39 @@ public partial class EphyraClient : IAsyncDisposable
         Raise(() => OnPresence?.Invoke(this, frame.ChatRoomUuid, principals));
         if (joined.Count > 0) Raise(() => OnUsersJoined?.Invoke(this, frame.ChatRoomUuid, joined));
         if (parted.Count > 0) Raise(() => OnUsersParted?.Invoke(this, frame.ChatRoomUuid, parted));
+    }
+
+    // Somebody changed their name, avatar or badges. Not tied to a room, and not a sign that they're around
+    private void HandlePrincipalChanged(PrincipalFrame frame)
+    {
+        if (string.IsNullOrEmpty(frame.PrincipalUuid) || string.IsNullOrEmpty(frame.DisplayName)) return;
+        _directory.TryGetValue(frame.PrincipalUuid, out var previous);
+        var principal = new ChatPrincipalModel
+        {
+            PrincipalUuid = frame.PrincipalUuid,
+            DisplayName = frame.DisplayName,
+            AvatarUrl = ToUri(frame.AvatarUrl),
+            Badges = frame.Badges ?? []
+        };
+        _directory[principal.PrincipalUuid] = principal;
+        lock (_stateLock)
+        {
+            foreach (var room in _rooms.Values)
+            {
+                if (room.Presence.ContainsKey(principal.PrincipalUuid)) room.Presence[principal.PrincipalUuid] = principal;
+                if (room.Motd?.Author == null || !string.Equals(room.Motd.Author.PrincipalUuid, principal.PrincipalUuid, StringComparison.OrdinalIgnoreCase)) continue;
+                // A new object rather than a change to the old one, which event handlers may still be holding on to
+                room.Motd = new ChatMotdModel
+                {
+                    RoomUuid = room.Motd.RoomUuid, MessageUuid = room.Motd.MessageUuid, Html = room.Motd.Html,
+                    PreviewHtml = room.Motd.PreviewHtml, Author = principal
+                };
+            }
+        }
+
+        if (string.Equals(principal.PrincipalUuid, PrincipalUuid, StringComparison.OrdinalIgnoreCase)) DisplayName = principal.DisplayName;
+        _logger.Info($"Profile of {principal.PrincipalUuid} changed: {previous?.DisplayName ?? "(not seen before)"} => {principal.DisplayName}");
+        Raise(() => OnPrincipalChanged?.Invoke(this, principal, previous));
     }
 
     private List<ChatPrincipalModel> Remember(List<PrincipalFrame> frames)
@@ -1279,6 +1394,9 @@ public partial class EphyraClient : IAsyncDisposable
             _logger.Debug($"Dropping entry {frame.RoomSeq} for {frame.ChatRoomUuid} as it's a duplicate or out of order");
             return;
         }
+
+        // Only our own posts come back with a nonce on them, so the host took something we sent
+        if (frame.ClientNonce != null && origin == ChatEntryOrigin.Live) _postPacer.Succeeded();
 
         var row = ChatRowParser.Parse(frame.Html);
         var at = frame.At == null ? (DateTimeOffset?)null : DateTimeOffset.FromUnixTimeSeconds(frame.At.Value);
@@ -1350,6 +1468,22 @@ public partial class EphyraClient : IAsyncDisposable
             case EntryKinds.RoomSubtitleSet:
                 Raise(() => OnSubtitleChanged?.Invoke(this, frame.ChatRoomUuid, frame.ChatRoomSubtitle));
                 break;
+            case EntryKinds.RoomMotdSet:
+            {
+                var motd = BuildMotd(frame.ChatRoomUuid, frame.ChatMessageUuid, frame.ChatRoomMotdHtml, frame.ChatRoomMotdPreviewHtml,
+                    frame.AuthorPrincipalUuid, frame.AuthorDisplayName, frame.AuthorAvatarUrl);
+                // Pins out of a replay are old news, the join it came with already said what's pinned now
+                if (origin == ChatEntryOrigin.Live)
+                {
+                    lock (_stateLock)
+                    {
+                        GetRoom(frame.ChatRoomUuid).Motd = motd;
+                    }
+                }
+
+                Raise(() => OnMotdChanged?.Invoke(this, frame.ChatRoomUuid, motd, origin));
+                break;
+            }
         }
 
         Raise(() => OnEntry?.Invoke(this, frame, origin));
@@ -1413,33 +1547,42 @@ public partial class EphyraClient : IAsyncDisposable
             return;
         }
 
-        if (frame.Status == "applied") _messageStates.Update(frame.ChatMessageUuid, frame.MessageStateSeq);
+        if (frame.Status == "applied")
+        {
+            _messageStates.Update(frame.ChatMessageUuid, frame.MessageStateSeq);
+            _operationPacer.Succeeded();
+        }
         // Pending means the host has it but hasn't decided yet. The waiter keeps asking until it has
         if (frame.Status == "pending") return;
-        operation.Completion.TrySetResult(new OperationReply(frame, null));
+        operation.Complete(new OperationReply(frame, null));
     }
 
     private void HandleError(ErrorFrame frame)
     {
         _logger.Info($"Chat host refused something: {frame.Code} (ref: {frame.Ref})");
+        if (frame.Code == ErrorCodes.RateLimited)
+        {
+            // Slow down or the host ends up throwing us out. Operations are referred to by the UUID we gave them, which
+            // is a v4. Posts go by their nonce and reactions by the message, both v7
+            var isOperation = frame.Ref != null && (_operations.ContainsKey(frame.Ref) || (Guid.TryParse(frame.Ref, out var reference) && reference.Version == 4));
+            var pacer = isOperation ? _operationPacer : _postPacer;
+            var cooldown = pacer.RateLimited();
+            _logger.Error($"Chat host is rate limiting our {(isOperation ? "edits and deletes" : "messages")}. Holding them back for " +
+                          $"{cooldown.TotalSeconds:N1} seconds, then leaving {pacer.Interval.TotalMilliseconds:N0} ms between them");
+        }
+
         if (frame.Ref != null && _operations.TryGetValue(frame.Ref, out var operation))
         {
-            if (frame.Code == ErrorCodes.OperationNotFound && operation.Queried)
+            // Not found is only an answer to us asking after the operation. Otherwise it's a refusal like any other.
+            // These are left to whoever is waiting on the operation, who knows how much time it has left and sends
+            // things in turn. Answering from here is how a queue of errors turns into a flood of retries
+            if (ErrorCodes.IsTransient(frame.Code) || (frame.Code == ErrorCodes.OperationNotFound && operation.AwaitingQuery))
             {
-                // We asked how the operation was going and the host has never heard of it, so it never arrived
-                operation.Queried = false;
-                _ = SendFrameAsync(operation.Frame);
+                operation.Signals.Writer.TryWrite(frame.Code!);
                 return;
             }
 
-            if (ErrorCodes.IsTransient(frame.Code))
-            {
-                // No way of knowing whether it was committed. The waiter will ask in a moment
-                operation.LastTransientCode = frame.Code;
-                return;
-            }
-
-            operation.Completion.TrySetResult(new OperationReply(null, frame.Code ?? "unknown"));
+            operation.Complete(new OperationReply(null, frame.Code ?? "unknown"));
             return;
         }
 
