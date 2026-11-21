@@ -415,7 +415,7 @@ public class HostessCommand : ICommand
             return;
         }
 
-        var msg = message.MessageRaw.Replace("hostess", "").Trim();
+        var msg = message.MessageRawHtmlDecoded.Replace("hostess", "").Trim();
         if (string.IsNullOrWhiteSpace(msg))
         {
             msg = "I need help with my gambling addiction.";

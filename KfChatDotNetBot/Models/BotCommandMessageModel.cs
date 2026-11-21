@@ -17,7 +17,8 @@ public class BotCommandMessageModel
     public required string Message { get; set; }
     /// <summary>
     /// Original message with BBCode intact. No longer HTML-encoded as Ephyra sends the real thing.
-    /// Mentions are flattened from [user=uuid]Name[/user] to @Name, same as <see cref="MessageRawHtmlDecoded"/>
+    /// Mentions are flattened from [user=uuid]Name[/user] to @Name, same as <see cref="MessageRawHtmlDecoded"/>.
+    /// Includes anything the author quoted, so don't go looking for commands or their arguments in here
     /// </summary>
     public required string MessageRaw { get; set; }
     /// <summary>
@@ -25,8 +26,9 @@ public class BotCommandMessageModel
     /// </summary>
     public required DateTimeOffset MessageDate { get; set; }
     /// <summary>
-    /// Original message with BBCode intact and mentions flattened from [user=uuid]Name[/user] to @Name.
-    /// This is what command patterns get matched against
+    /// What the author wrote themselves: the message with BBCode intact and mentions flattened from
+    /// [user=uuid]Name[/user] to @Name, but with everything inside [quote] tags taken out.
+    /// This is what command patterns get matched against. Empty if the message was nothing but a quote
     /// </summary>
     public required string MessageRawHtmlDecoded { get; set; }
     /// <summary>

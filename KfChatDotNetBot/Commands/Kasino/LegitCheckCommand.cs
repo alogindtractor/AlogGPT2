@@ -48,7 +48,7 @@ public class LegitCheckCommand : ICommand
     {
         await using var db = new ApplicationDbContext();
 
-        var isAll = message.MessageRaw.EndsWith(" all");
+        var isAll = message.MessageRawHtmlDecoded.EndsWith(" all");
 
         UserDbModel? targetUser;
         if (arguments["username"].Success)

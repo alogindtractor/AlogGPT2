@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.RegularExpressions;
 
 namespace EphyraChatClient;
@@ -38,6 +39,51 @@ public static partial class EphyraBbCode
         return MentionRegex().Matches(bbcode)
             .Select(match => (match.Groups["uuid"].Value.ToLowerInvariant(), match.Groups["name"].Value)).ToList();
     }
+
+    /// <summary>
+    /// Take out everything that's quoted, [quote] tags included, leaving only what the author wrote themselves.
+    /// Replying to a message in the web client puts the whole of it in a [quote] at the top of yours
+    /// </summary>
+    /// <returns>
+    /// The BBCode without its quotes, trimmed if anything was taken out. Empty if the message was nothing but a quote
+    /// </returns>
+    public static string StripQuotes(string bbcode)
+    {
+        if (!bbcode.Contains("[/quote]", StringComparison.OrdinalIgnoreCase)) return bbcode;
+        var open = new Stack<int>();
+        var quotes = new List<(int Start, int End)>();
+        foreach (Match tag in QuoteTagRegex().Matches(bbcode))
+        {
+            if (tag.Value[1] != '/')
+            {
+                open.Push(tag.Index);
+                continue;
+            }
+
+            // A closing tag with nothing to close is just text
+            if (open.Count == 0) continue;
+            quotes.Add((open.Pop(), tag.Index + tag.Length));
+        }
+
+        // A [quote] that's never closed is left where it is, there's nothing to say where it was meant to end
+        if (quotes.Count == 0) return bbcode;
+        var builder = new StringBuilder(bbcode.Length);
+        var position = 0;
+        foreach (var (start, end) in quotes.OrderBy(quote => quote.Start))
+        {
+            // A quote within a quote went along with the one it's in
+            if (end <= position) continue;
+            builder.Append(bbcode, position, start - position);
+            position = end;
+        }
+
+        builder.Append(bbcode, position, bbcode.Length - position);
+        return builder.ToString().Trim();
+    }
+
+    // [quote], [quote=Name] and [quote="Name, chat_message: uuid"], or the closing tag
+    [GeneratedRegex(@"\[quote(?:=(?:""[^""]*""|[^\]]*))?\]|\[/quote\]", RegexOptions.IgnoreCase)]
+    private static partial Regex QuoteTagRegex();
 
     [GeneratedRegex(@"\[user=(?<uuid>[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\](?<name>[^\[\]\n]*)\[/user\]", RegexOptions.IgnoreCase)]
     private static partial Regex MentionRegex();

@@ -77,7 +77,7 @@ Migrations run automatically on startup via `Program.cs`.
 
 3. **BotCommands** ([KfChatDotNetBot/Services/BotCommands.cs](KfChatDotNetBot/Services/BotCommands.cs)): Command routing
    - Uses reflection to discover all ICommand implementations
-   - Matches incoming messages against command regex patterns
+   - Matches incoming messages against command regex patterns. Only what the author wrote counts: anything inside `[quote]` is stripped first (`EphyraBbCode.StripQuotes`), which is what `BotCommandMessageModel.MessageRawHtmlDecoded` holds
    - Enforces rate limits, permissions, and timeouts
    - Filters based on user rights and Kasino bans/exclusions
 

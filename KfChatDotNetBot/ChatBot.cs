@@ -644,6 +644,9 @@ public class ChatBot
         var author = ResolveUser(chatMessage.Author, allowWhois: !isHistory);
         // Commands were written for Sneedchat where a mention is just text, so give them @Name instead of [user=uuid]Name[/user]
         var messageRaw = EphyraBbCode.MentionsToPlainText(chatMessage.BodyBbcode);
+        // Replying to a message quotes it, and whatever is in the quote was said by somebody else. Without this a
+        // reply to someone who linked a tweet sets off the tweet embed all over again, as if the replier had linked it
+        var commandText = EphyraBbCode.MentionsToPlainText(EphyraBbCode.StripQuotes(chatMessage.BodyBbcode));
         var message = new BotCommandMessageModel
         {
             Author = author,
@@ -651,7 +654,7 @@ public class ChatBot
             Message = chatMessage.BodyHtml,
             MessageDate = chatMessage.PostedAt,
             MessageEditDate = chatMessage.EditedAt,
-            MessageRawHtmlDecoded = messageRaw,
+            MessageRawHtmlDecoded = commandText,
             MessageUuid = chatMessage.MessageUuid,
             RoomUuid = chatMessage.RoomUuid,
             MessageBbCode = chatMessage.BodyBbcode,

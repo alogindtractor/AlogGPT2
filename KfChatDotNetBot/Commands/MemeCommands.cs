@@ -303,7 +303,7 @@ public class AlmanacCommand : ICommand
     public async Task RunCommand(ChatBot botInstance, BotCommandMessageModel message, UserDbModel user, GroupCollection arguments, CancellationToken ctx)
     {
         var text = await SettingsProvider.GetValueAsync(BuiltIn.Keys.BotAlmanacText);
-        if (message.MessageRaw.Contains("almanac plain"))
+        if (message.MessageRawHtmlDecoded.Contains("almanac plain"))
         {
             await botInstance.SendChatMessageAsync($"@{user.KfUsername}, [plain]{text.Value}", true);
             return;
