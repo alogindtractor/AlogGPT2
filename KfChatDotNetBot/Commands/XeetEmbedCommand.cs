@@ -373,7 +373,7 @@ public class XeetEmbedCommand : ICommand
 
         // Build footer (stats + links) - this will always be on the last message
         footerBuilder.Append($"💬 {tweet.Replies:N0} 🔁 {tweet.Retweets:N0} ❤️ {tweet.Likes:N0} 👁️ {tweet.Views:N0}[br]");
-        footerBuilder.Append($"[url={tweet.Url}]X.com[/url] | [url=https://xcancel.com/{tweet.Author.ScreenName}/status/{xeetId}]Xcancel[/url]");
+        footerBuilder.Append($"[url={tweet.Url}]X.com[/url] | [url=https://goyimx.com/{tweet.Author.ScreenName}/status/{xeetId}]GOYiM-X[/url]");
 
         // Split message if needed, with header always first and footer always last
         var messages = (header + bodyBuilder + footerBuilder).FancySplitMessage();
