@@ -5,7 +5,6 @@ using KfChatDotNetBot.Models;
 using KfChatDotNetBot.Models.DbModels;
 using KfChatDotNetBot.Services;
 using KfChatDotNetBot.Settings;
-using KfChatDotNetWsClient.Models.Events;
 
 namespace KfChatDotNetBot.Commands.Kasino;
 
@@ -30,7 +29,6 @@ public class WheelCommand : ICommand
         MaxInvocations = 3,
         Window = TimeSpan.FromSeconds(15)
     };
-    public bool WhisperCanInvoke => false;
     //private static double _houseEdge = 0.015; // house edge hack?
     
     // game assets
@@ -69,9 +67,9 @@ public class WheelCommand : ICommand
             BuiltIn.Keys.KasinoGameDisabledMessageCleanupDelay, BuiltIn.Keys.KasinoWheelCleanupDelay,
             BuiltIn.Keys.KasinoWheelEnabled
         ]);
-        if (message is { IsWhisper: false, MessageUuid: not null })
+        if (message is { RoomType: RoomType.Public, MessageUuid: not null })
         {
-            await botInstance.KfClient.DeleteMessageAsync(message.MessageUuid);
+            await botInstance.KfClient.DeleteMessageAsync(message.MessageUuid, ct: ctx);
         }
         // Check if wheel is enabled
         var wheelEnabled = (settings[BuiltIn.Keys.KasinoWheelEnabled]).ToBoolean();
@@ -79,15 +77,14 @@ public class WheelCommand : ICommand
         {
             var gameDisabledCleanupDelay= TimeSpan.FromMilliseconds(settings[BuiltIn.Keys.KasinoGameDisabledMessageCleanupDelay].ToType<int>());
             await botInstance.SendChatMessageAsync(
-                $"{user.FormatUsername()}, wheel is currently disabled.", 
-                true, autoDeleteAfter: gameDisabledCleanupDelay);
+                $"{user.FormatUsername()}, wheel is currently disabled.", autoDeleteAfter: gameDisabledCleanupDelay);
             return;
         }
         
         var cleanupDelay = TimeSpan.FromMilliseconds(settings[BuiltIn.Keys.KasinoWheelCleanupDelay].ToType<int>());
         if (!arguments.TryGetValue("amount", out var amount))
         {
-            await botInstance.SendChatMessageAsync($"{user.FormatUsername()}, not enough arguments. !wheel <wager> <difficulty: low, medium, high>", true, autoDeleteAfter: cleanupDelay);
+            await botInstance.SendChatMessageAsync($"{user.FormatUsername()}, not enough arguments. !wheel <wager> <difficulty: low, medium, high>", autoDeleteAfter: cleanupDelay);
             RateLimitService.RemoveMostRecentEntry(user, this);
             return;
         }
@@ -97,7 +94,7 @@ public class WheelCommand : ICommand
         var difficulty = arguments["difficulty"].Success ? Convert.ToString(arguments["difficulty"].Value) : new[] {"low", "medium", "high"}[Money.GetRandomNumber(gambler, 0,2)];
         if (difficulty.ToLower() is not ("l" or "low" or "m" or "medium" or "h" or "high"))
         {
-            await botInstance.SendChatMessageAsync($"{user.FormatUsername()}, unrecognized difficulty selection, please choose between: low, medium, high", true, autoDeleteAfter: cleanupDelay);
+            await botInstance.SendChatMessageAsync($"{user.FormatUsername()}, unrecognized difficulty selection, please choose between: low, medium, high", autoDeleteAfter: cleanupDelay);
             RateLimitService.RemoveMostRecentEntry(user, this);
             return;
         }
@@ -106,16 +103,15 @@ public class WheelCommand : ICommand
         if (gambler.Balance < wager)
         {
             await botInstance.SendChatMessageAsync(
-                $"{user.FormatUsername()}, your balance of {await gambler.Balance.FormatKasinoCurrencyAsync()} isn't enough for this wager.",
-                true, autoDeleteAfter: cleanupDelay);
+                $"{user.FormatUsername()}, your balance of {await gambler.Balance.FormatKasinoCurrencyAsync()} isn't enough for this wager.", autoDeleteAfter: cleanupDelay);
             RateLimitService.RemoveMostRecentEntry(user, this);
             return;
         }
         
-        if (wager == 0)
+        if (wager <= 0)
         {
             await botInstance.SendChatMessageAsync(
-                $"{user.FormatUsername()}, you have to wager more than {await wager.FormatKasinoCurrencyAsync()}", true,
+                $"{user.FormatUsername()}, you have to wager more than {await wager.FormatKasinoCurrencyAsync()}",
                 autoDeleteAfter: cleanupDelay);
             RateLimitService.RemoveMostRecentEntry(user, this);
             return;
@@ -135,10 +131,9 @@ public class WheelCommand : ICommand
         if (wheel == null)
             throw new InvalidOperationException($"Something went horribly wrong, couldn't initialize wheel based on difficulty selection");
         // choose target to land on after wheelspin
-        var target = wheel.GetWheelElements()[Money.GetRandomNumber(gambler,0, wheel.GetWheelElements().Count)];
+        var target = wheel.GetWheelElements()[Money.GetRandomNumber(gambler, 0, wheel.GetWheelElements().Count, incrementMaxParam: false)];
         var stepsToTarget = wheel.ComputeGameStepsToTarget(target);
-        var wheelDisplayMessage = await botInstance.SendChatMessageAsync(wheel.ConvertWheelToOvalString(),
-            true, autoDeleteAfter: cleanupDelay);
+        var wheelDisplayMessage = await botInstance.SendChatMessageAsync(wheel.ConvertWheelToOvalString(), autoDeleteAfter: cleanupDelay);
         while (wheelDisplayMessage.Status != SentMessageTrackerStatus.ResponseReceived)
         {
             await Task.Delay(100, ctx); // wait until first message is fully sent
@@ -161,7 +156,7 @@ public class WheelCommand : ICommand
             await Task.Delay(delay, ctx);
             wheel.RotateWheelOnce();
             await botInstance.KfClient.EditMessageAsync(wheelDisplayMessage.ChatMessageUuid!,
-                wheel.ConvertWheelToOvalString());
+                wheel.ConvertWheelToOvalString(), ct: ctx);
         }
         
         // payout logics
@@ -177,7 +172,7 @@ public class WheelCommand : ICommand
         decimal newBalance;
         if (win)
         {
-            var wheelPayout = Math.Round(wager * multi - wager, 2);
+            var wheelPayout = wager * multi - wager;
             newBalance = await Money.NewWagerAsync(gambler.Id, wager, wheelPayout, WagerGame.Wheel, ct: ctx);
             wheelResultMessage = $"{user.FormatUsername()}, you spun a {multi}x and [B][COLOR={colors[BuiltIn.Keys.KiwiFarmsGreenColor].Value}]WON[/COLOR][/B]" +
                                  $" your balance is {await newBalance.FormatKasinoCurrencyAsync()}";
@@ -189,7 +184,7 @@ public class WheelCommand : ICommand
                                  $", better luck next time. Your balance is  {await newBalance.FormatKasinoCurrencyAsync()}";
             
         }
-        await botInstance.SendChatMessageAsync(wheelResultMessage, true, autoDeleteAfter: cleanupDelay);
+        await botInstance.SendChatMessageAsync(wheelResultMessage, autoDeleteAfter: cleanupDelay);
     }
 }
 

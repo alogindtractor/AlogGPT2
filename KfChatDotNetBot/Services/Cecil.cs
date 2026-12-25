@@ -8,10 +8,10 @@ namespace KfChatDotNetBot.Services;
 
 public static class Cecil
 {
-    private static readonly RandomShim<StandardRng> Rand = RandomShim.Create(StandardRng.Create());
     public static double Consult(Skew skew, double minThreshold = 0)
     {
-        var r = Rand.NextDouble();
+        var rand = RandomShim.Create(StandardRng.Create());
+        var r = rand.NextDouble();
         if (r < skew.LossRate)
         {
             return 0;
@@ -27,7 +27,7 @@ public static class Cecil
                 baseResult = Beta.InvCDF(betaSkew.Alpha, betaSkew.Beta, scaledR) * betaSkew.CalibratedMaxWin;
                 break;
             case GammaSkew gammaSkew:
-                baseResult = Gamma.InvCDF(gammaSkew.Weight, gammaSkew.Weight, scaledR);
+                baseResult = Gamma.InvCDF(gammaSkew.Weight, gammaSkew.B, scaledR);
                 break;
             default:
                 return 0;
@@ -46,7 +46,7 @@ public static class Cecil
             var lower = Math.Floor(baseR / minT) * minT;
             var upper = lower + minT;
             var roundChance = (baseR - lower) / minT;
-            return (Rand.NextDouble() < roundChance) ? lower : upper;
+            return (rand.NextDouble() < roundChance) ? upper : lower;
         }
         
     }
@@ -151,6 +151,6 @@ public class GammaSkew : Skew
 
     public override void Calibrate(double winRate)
     {
-        B = (Weight / TargetEv) * winRate;
+        B = (Weight / TargetEv);// * winRate;
     }
 }

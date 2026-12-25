@@ -1,16 +1,18 @@
+using System.Globalization;
 using System.Text.RegularExpressions;
 using KfChatDotNetBot.Extensions;
 using KfChatDotNetBot.Models;
 using KfChatDotNetBot.Models.DbModels;
 using KfChatDotNetBot.Services;
 using KfChatDotNetBot.Settings;
-using KfChatDotNetWsClient.Models.Events;
 using NLog;
 using RandN;
 using RandN.Compat;
 
 namespace KfChatDotNetBot.Commands.Kasino;
 
+[KasinoCommand]
+[WagerCommand]
 public class PlinkoCommand : ICommand
 {
     public List<Regex> Patterns => [
@@ -27,7 +29,6 @@ public class PlinkoCommand : ICommand
         MaxInvocations = 2,
         Window = TimeSpan.FromSeconds(10)
     };
-    public bool WhisperCanInvoke => false;
 
     private const string NULLSPACE =   "⚫";
     private const string EMPTYSPACE =  "⚪";
@@ -38,7 +39,7 @@ public class PlinkoCommand : ICommand
     private const string BIGWINSPACE = "💲";
     
     private const int DIFFICULTY = 8;//maybe plan to allow user to change difficulty of plinko in future updates, would need to change the payout logic though
-    private static double VACUUM = 0.25;
+    private const double BaseVacuum = 0.25;
     private decimal HOUSE_EDGE = (decimal)0.98;
     
     private static Dictionary<decimal, string> PAYOUTSTOSTRING = new Dictionary<decimal, string>()
@@ -62,43 +63,40 @@ public class PlinkoCommand : ICommand
         
     };
 
-    private static List<(int row, int col)> validPositions = [];
+    private static readonly List<(int row, int col)> validPositions;
     
-    private static Dictionary<int, List<int>> validColumnsForRow = new();
-    
-    public async Task RunCommand(ChatBot botInstance, BotCommandMessageModel message, UserDbModel user, GroupCollection arguments,
-        CancellationToken ctx)
+    private static readonly Dictionary<int, List<int>> validColumnsForRow;
+
+    static PlinkoCommand()
     {
-        VACUUM += 1 - (double)HOUSE_EDGE;
-        validPositions = new List<(int row, int col)>() { (0, DIFFICULTY-1) };
-        validColumnsForRow = new Dictionary<int, List<int>>(){{0, new List<int>(){DIFFICULTY-1}}};
-        if (message is { IsWhisper: false, MessageUuid: not null })
-        {
-            await botInstance.KfClient.DeleteMessageAsync(message.MessageUuid);
-        }
-        //calculate all the valid positions for the difficulty
+        validPositions = [(0, DIFFICULTY - 1)];
+        validColumnsForRow = new Dictionary<int, List<int>>();
+
         for (int i = 1; i < DIFFICULTY; i++)
         {
-            // Find all positions from the row we just finished (i-1)
             var previousRowPositions = validPositions.Where(p => p.row == i - 1).ToList();
-
             foreach (var pos in previousRowPositions)
             {
                 var leftChild = (i, pos.col - 1);
                 var rightChild = (i, pos.col + 1);
-
-                // Use a hash-set or check Contains to avoid adding duplicate nodes
                 if (!validPositions.Contains(leftChild)) validPositions.Add(leftChild);
                 if (!validPositions.Contains(rightChild)) validPositions.Add(rightChild);
             }
         }
-        
-        //calculate all the valid columns for any particular row
+
         foreach (var position in validPositions)
         {
-            if (!validColumnsForRow.ContainsKey(position.row)) validColumnsForRow.Add(position.row, new List<int>(){position.col});
+            if (!validColumnsForRow.ContainsKey(position.row)) validColumnsForRow.Add(position.row, [position.col]);
             else validColumnsForRow[position.row].Add(position.col);
-            
+        }
+    }
+    
+    public async Task RunCommand(ChatBot botInstance, BotCommandMessageModel message, UserDbModel user, GroupCollection arguments,
+        CancellationToken ctx)
+    {
+        if (message is { RoomType: RoomType.Public, MessageUuid: not null })
+        {
+            await botInstance.KfClient.DeleteMessageAsync(message.MessageUuid, ct: ctx);
         }
         
         
@@ -114,22 +112,20 @@ public class PlinkoCommand : ICommand
         {
             var gameDisabledCleanupDelay= TimeSpan.FromMilliseconds(settings[BuiltIn.Keys.KasinoGameDisabledMessageCleanupDelay].ToType<int>());
             await botInstance.SendChatMessageAsync(
-                $"{user.FormatUsername()}, plinko is currently disabled.", 
-                true, autoDeleteAfter: gameDisabledCleanupDelay);
+                $"{user.FormatUsername()}, plinko is currently disabled.", autoDeleteAfter: gameDisabledCleanupDelay);
             return;
         }
         var cleanupDelay = TimeSpan.FromMilliseconds(settings[BuiltIn.Keys.KasinoPlinkoCleanupDelay].ToType<int>());
         if (!arguments.TryGetValue("amount", out var amount))
         {
-            await botInstance.SendChatMessageAsync($"{user.FormatUsername()}, not enough arguments. !plinko <wager> <optional number of balls default 1>",
-                true, autoDeleteAfter: cleanupDelay);
+            await botInstance.SendChatMessageAsync($"{user.FormatUsername()}, not enough arguments. !plinko <wager> <optional number of balls default 1>", autoDeleteAfter: cleanupDelay);
             return;
         }
-        var wager = Convert.ToDecimal(amount.Value);
+        var wager = Convert.ToDecimal(amount.Value, CultureInfo.InvariantCulture);
         /*if (wager > 1)
         {
             await botInstance.SendChatMessageAsync(
-                $"{user.FormatUsername()}, plinko is currently limited to 1 KKK wagers while bugs are ironed out.", true,
+                $"{user.FormatUsername()}, plinko is currently limited to 1 KKK wagers while bugs are ironed out.",
                 autoDeleteAfter: TimeSpan.FromSeconds(15));
             return;
         }*/
@@ -155,38 +151,38 @@ public class PlinkoCommand : ICommand
         if (numberOfBalls < 1 || numberOfBalls > 10)
         {
             await botInstance.SendChatMessageAsync(
-                $"{user.FormatUsername()}, you can only play with 1 - 10 balls at a time", true, autoDeleteAfter: cleanupDelay);
+                $"{user.FormatUsername()}, you can only play with 1 - 10 balls at a time", autoDeleteAfter: cleanupDelay);
             RateLimitService.RemoveMostRecentEntry(user, this);
             return;
         }
         if (gambler.Balance < wager * numberOfBalls)
         {
             await botInstance.SendChatMessageAsync(
-                $"{user.FormatUsername()}, your balance of {await gambler.Balance.FormatKasinoCurrencyAsync()} isn't enough for this wager.",
-                true, autoDeleteAfter: cleanupDelay);
+                $"{user.FormatUsername()}, your balance of {await gambler.Balance.FormatKasinoCurrencyAsync()} isn't enough for this wager.", autoDeleteAfter: cleanupDelay);
             RateLimitService.RemoveMostRecentEntry(user, this);
             return;
         }
         
-        if (wager == 0)
+        if (wager <= 0)
         {
             await botInstance.SendChatMessageAsync(
-                $"{user.FormatUsername()}, you have to wager more than {await wager.FormatKasinoCurrencyAsync()}", true,
+                $"{user.FormatUsername()}, you have to wager more than {await wager.FormatKasinoCurrencyAsync()}",
                 autoDeleteAfter: cleanupDelay);
             RateLimitService.RemoveMostRecentEntry(user, this);
             return;
         }
         
+        var vacuum = Math.Clamp(BaseVacuum + (1.0 - (double)HOUSE_EDGE), 0.0, 0.5);
         List<PlinkoBall> ballsNotInPlay = new List<PlinkoBall>();
         List<PlinkoBall> ballsInPlay = new List<PlinkoBall>();
         for (int i = 0; i < numberOfBalls; i++)
         {
-            ballsNotInPlay.Add(new PlinkoBall());
+            ballsNotInPlay.Add(new PlinkoBall(vacuum));
         }
         //game starts here
         var size = (await SettingsProvider.GetValueAsync(BuiltIn.Keys.KasinoPlinkoSize)).ToType<int>();
         int breakCounter = 0;
-        var plinkoMessageID = await botInstance.SendChatMessageAsync($"[size={size}]" + PlinkoBoardDisplay(ballsInPlay), true, autoDeleteAfter: cleanupDelay);
+        var plinkoMessageID = await botInstance.SendChatMessageAsync($"[size={size}]" + PlinkoBoardDisplay(ballsInPlay), autoDeleteAfter: cleanupDelay);
         while (plinkoMessageID.ChatMessageUuid == null && breakCounter < 1000) { 
             await Task.Delay(100, ctx);
             breakCounter++;
@@ -209,7 +205,7 @@ public class PlinkoCommand : ICommand
                 ballsNotInPlay.RemoveAt(0);
             }
             PlinkoMessage = $"[size={size}]" + PlinkoBoardDisplay(ballsInPlay) + "[/size][br]" + lastPayoutMessage;
-            await botInstance.KfClient.EditMessageAsync(plinkoMessageID.ChatMessageUuid!, PlinkoMessage);
+            await botInstance.KfClient.EditMessageAsync(plinkoMessageID.ChatMessageUuid!, PlinkoMessage, ct: ctx);
             if (ballsInPlay[0].POSITION.row == DIFFICULTY - 1) //once your ball has reached the bottom calculate the payout
             {
                 currentPayout = wager * PlinkoPayoutBoard[ballsInPlay[0].POSITION.col];
@@ -233,12 +229,12 @@ public class PlinkoCommand : ICommand
 
             await Task.Delay(300, ctx);
             PlinkoMessage = $"[size={size}]"+PlinkoBoardDisplay(ballsInPlay) + "[/size][br]" + lastPayoutMessage;
-            await botInstance.KfClient.EditMessageAsync(plinkoMessageID.ChatMessageUuid!, PlinkoMessage);
+            await botInstance.KfClient.EditMessageAsync(plinkoMessageID.ChatMessageUuid!, PlinkoMessage, ct: ctx);
             await Task.Delay(300, ctx);
 
         }
         var newBalance = await Money.NewWagerAsync(gambler.Id, wager*numberOfBalls, payout-(wager*numberOfBalls), WagerGame.Plinko, ct: ctx);
-        await botInstance.SendChatMessageAsync($"{user.FormatUsername()}, [u]you won {await payout.FormatKasinoCurrencyAsync()} from {numberOfBalls} plinko balls worth ${wager} KKK. Balance: {await newBalance.FormatKasinoCurrencyAsync()}", true, autoDeleteAfter: cleanupDelay);
+        await botInstance.SendChatMessageAsync($"{user.FormatUsername()}, [u]you won {await payout.FormatKasinoCurrencyAsync()} from {numberOfBalls} plinko balls worth ${wager} KKK. Balance: {await newBalance.FormatKasinoCurrencyAsync()}", autoDeleteAfter: cleanupDelay);
         //Kasino Shop stuff----------------------------------------------------------------------
         if (botInstance.BotServices.KasinoShop != null)
         {
@@ -299,9 +295,11 @@ public class PlinkoCommand : ICommand
     public class PlinkoBall
     {
         private RandomShim<StandardRng> RAND = RandomShim.Create(StandardRng.Create());
+        private readonly double _vacuum;
         public (int row, int col) POSITION;
-        public PlinkoBall()
+        public PlinkoBall(double vacuum)
         {
+            _vacuum = vacuum;
             POSITION = validPositions[0];
             
         }
@@ -311,11 +309,11 @@ public class PlinkoCommand : ICommand
             bool evenrow = POSITION.row % 2 == 0;
             if (POSITION.col < DIFFICULTY-1)
             {
-                rng -= VACUUM;
+                rng -= _vacuum;
             }
             else if (POSITION.col > DIFFICULTY-1)
             {
-                rng += VACUUM;
+                rng += _vacuum;
             }
             switch (rng)
             {

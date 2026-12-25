@@ -79,7 +79,6 @@ public static class BuiltIn
         logger.Info($"Migrating {oldConfigPath}");
 #pragma warning disable CS0612 // Type or member is obsolete
         var oldConfig = JsonSerializer.Deserialize<ConfigModel>(await File.ReadAllTextAsync(oldConfigPath));
-#pragma warning restore CS0612 // Type or member is obsolete
         if (oldConfig == null)
         {
             logger.Error($"Caught a null when deserializing {oldConfigPath}");
@@ -89,11 +88,10 @@ public static class BuiltIn
         await SettingsProvider.SetValueAsync(Keys.PusherEndpoint, oldConfig.PusherEndpoint.ToString());
         await SettingsProvider.SetValueAsync(Keys.KiwiFarmsWsEndpoint, oldConfig.KfWsEndpoint.ToString());
         await SettingsProvider.SetValueAsync(Keys.KiwiFarmsRoomId, oldConfig.KfChatRoomId);
+#pragma warning restore CS0612 // Type or member is obsolete
         await SettingsProvider.SetValueAsync(Keys.Proxy, oldConfig.Proxy);
         await SettingsProvider.SetValueAsync(Keys.KiwiFarmsWsReconnectTimeout, oldConfig.KfReconnectTimeout);
         await SettingsProvider.SetValueAsync(Keys.PusherReconnectTimeout, oldConfig.PusherReconnectTimeout);
-        await SettingsProvider.SetValueAsBooleanAsync(Keys.GambaSeshDetectEnabled, oldConfig.EnableGambaSeshDetect);
-        await SettingsProvider.SetValueAsync(Keys.GambaSeshUserId, oldConfig.GambaSeshUserId);
         await SettingsProvider.SetValueAsync(Keys.KickIcon, oldConfig.KickIcon);
         await SettingsProvider.SetValueAsync(Keys.KiwiFarmsDomain, oldConfig.KfDomain);
         await SettingsProvider.SetValueAsync(Keys.KiwiFarmsUsername, oldConfig.KfUsername);
@@ -135,23 +133,31 @@ public static class BuiltIn
         [BuiltInSetting("Pusher endpoint for Kick", SettingValueType.Text,
             "wss://ws-us2.pusher.com/app/32cbd69e4b950bf97679?protocol=7&client=js&version=7.6.0&flash=false")]
         public static string PusherEndpoint = "Pusher.Endpoint";
-        [BuiltInSetting(description: "Kiwi Farms chat WebSocket endpoint", defaultValue: "wss://kiwifarms.st:9443/chat.ws",
+        [Obsolete]
+        [BuiltInSetting(description: "LEGACY (Sneedchat), no longer used. Kiwi Farms chat WebSocket endpoint", defaultValue: "wss://kiwifarms.st:9443/chat.ws",
             valueType: SettingValueType.Text)]
         public static string KiwiFarmsWsEndpoint = "KiwiFarms.WsEndpoint";
-        [BuiltInSetting("Kiwi Farms Room ID for the Keno Kasino", SettingValueType.Text, "15",
+        [Obsolete]
+        [BuiltInSetting("LEGACY (Sneedchat), no longer used. Kiwi Farms Room ID for the Keno Kasino", SettingValueType.Text, "15",
             WholeNumberRegex)]
         public static string KiwiFarmsRoomId = "KiwiFarms.RoomId";
+        [BuiltInSetting("Ephyra chat endpoint, the public root of the chat host before /v1. " +
+                        "The WebSocket is derived from this (e.g. wss://kiwifarms.st/chat/v1/connect)", SettingValueType.Text,
+            "https://kiwifarms.st/chat")]
+        public static string KiwiFarmsChatEndpoint = "KiwiFarms.ChatEndpoint";
+        [BuiltInSetting("Ephyra room UUID for the Keno Kasino. The bot won't join anything until this is set. " +
+                        "When it's null the bot logs the rooms the chat host lists on startup", SettingValueType.Text,
+            regex: "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")]
+        public static string KiwiFarmsRoomUuid = "KiwiFarms.RoomUuid";
+        [BuiltInSetting("Whether the bot takes commands in direct and group chats (Ephyra side rooms). " +
+                        "Needs a restart to take effect", SettingValueType.Boolean, "true", BooleanRegex)]
+        public static string KiwiFarmsSideRoomsEnabled = "KiwiFarms.SideRoomsEnabled";
         [BuiltInSetting("Proxy to use for all outgoing requests. null to disable", SettingValueType.Text)]
         public static string Proxy = "Proxy";
         [BuiltInSetting("Kiwi Farms chat reconnect timeout", SettingValueType.Text, "30", WholeNumberRegex)]
         public static string KiwiFarmsWsReconnectTimeout = "KiwiFarms.WsReconnectTimeout";
         [BuiltInSetting("Pusher chat reconnect timeout", SettingValueType.Text, "30", WholeNumberRegex)]
         public static string PusherReconnectTimeout = "Pusher.ReconnectTimeout";
-        [BuiltInSetting("Whether to enable the detection for the presence of GambaSesh",
-            SettingValueType.Boolean, "true", BooleanRegex, cacheDurationSeconds: 300)]
-        public static string GambaSeshDetectEnabled = "GambaSesh.DetectEnabled";
-        [BuiltInSetting("GambaSesh's user ID for the purposes of detection", SettingValueType.Text, "168162", WholeNumberRegex)]
-        public static string GambaSeshUserId = "GambaSesh.UserId";
         [BuiltInSetting("Kick Icon to use for relaying chat messages", SettingValueType.Text,
             "https://i.postimg.cc/Qtw4nCPG/kick16.png")]
         public static string KickIcon = "Kick.Icon";
@@ -221,8 +227,8 @@ public static class BuiltIn
         [BuiltInSetting("Length of time the client can go without receiving ANY packets from Sneedchat before " +
                         "forcing a reconnect.", SettingValueType.Text, "300", WholeNumberRegex)]
         public static string KiwiFarmsInactivityTimeout = "KiwiFarms.InactivityTimeout";
-        [BuiltInSetting("Interval in seconds to ping Sneedchat using the non-existent /ping command. " +
-                        "Note this affects how often the bot will check inactivity of the connection", SettingValueType.Text,
+        [BuiltInSetting("Interval in seconds between checks for inactivity of the chat connection. " +
+                        "(The Ephyra client does the actual pinging itself now)", SettingValueType.Text,
             "10", WholeNumberRegex)]
         public static string KiwiFarmsPingInterval = "KiwiFarms.PingInterval";
         [BuiltInSetting("FuckUpMode. 0 = Min, 1 = Normal, 2 = Max", SettingValueType.Text, 
@@ -235,7 +241,7 @@ public static class BuiltIn
         [BuiltInSetting("Limit of messages which could not be sent while bot was disconnect to replay on connect",
             SettingValueType.Text, "10", WholeNumberRegex)]
         public static string BotDisconnectReplayLimit = "Bot.DisconnectReplayLimit";
-        [BuiltInSetting("Limit of times to fail joining the room before wiping cookies", SettingValueType.Text,
+        [BuiltInSetting("Limit of times to fail getting a chat session before wiping cookies", SettingValueType.Text,
             "2", WholeNumberRegex)]
         public static string KiwiFarmsJoinFailLimit = "KiwiFarms.JoinFailLimit";
         [BuiltInSetting("ISO8601 date of Bossman's sobriety", SettingValueType.Text,
@@ -266,10 +272,6 @@ public static class BuiltIn
                         "Fractions will be rounded, so a value of 5 with 7 images will round down and take the oldest image.",
             SettingValueType.Text, "5", WholeNumberRegex)]
         public static string BotImageRandomSliceDivideBy = "Bot.Image.RandomSliceDivideBy";
-        [BuiltInSetting("What the initial value of the Discord GambaSesh temporary bypass variable should be", 
-            SettingValueType.Boolean, "false", BooleanRegex)]
-        public static string DiscordTemporarilyBypassGambaSeshInitialValue =
-            "Discord.TemporarilyBypassGambaSeshInitialValue";
         // I miss you. Please come back.
         [BuiltInSetting("Track if Kees has been seen so users can receive a one-time notice if he suddenly shows up", 
             SettingValueType.Boolean, "false", BooleanRegex)]
@@ -366,6 +368,11 @@ public static class BuiltIn
         public static string KiwiPeerTubeEnforceWhitelist = "KiwiPeerTube.EnforceWhitelist";
         [BuiltInSetting("Interval in seconds for checking if the bot is completely dead", SettingValueType.Text, "15", WholeNumberRegex)]
         public static string BotDeadBotDetectionInterval = "Bot.DeadBotDetectionInterval";
+        [BuiltInSetting("How long in seconds the bot has to be out of action (disconnected, not in the room or not " +
+                        "processing events) before it's declared dead. Ordinary reconnects can take a couple of " +
+                        "minutes, so going much below 180 will get a healthy bot killed.",
+            SettingValueType.Text, "900", WholeNumberRegex)]
+        public static string BotDeadBotThreshold = "Bot.DeadBotThreshold";
         [BuiltInSetting("Whether the bot should exit if it's dead and unrecoverable", SettingValueType.Boolean, "false", BooleanRegex)]
         public static string BotExitOnDeath = "Bot.ExitOnDeath";
         [BuiltInSetting("Whether to respond to Bossman impersonation", SettingValueType.Boolean, "true", BooleanRegex)]
@@ -388,7 +395,7 @@ public static class BuiltIn
         public static string OwncastCheckInterval = "Owncast.CheckInterval";
         [BuiltInSetting("Whether someone is live on Owncast", SettingValueType.Boolean, "false", BooleanRegex)]
         public static string OwncastPersistedCurrentlyLive = "Owncast.PersistedCurrentlyLive";
-        [BuiltInSetting("Percentage of total wagered amount should be returned for rakeback", SettingValueType.Text, "2.5")]
+        [BuiltInSetting("Percentage of total wagered amount should be returned for ", SettingValueType.Text, "2.5")]
         public static string MoneyRakebackPercentage = "Money.Rakeback.Percentage";
         [BuiltInSetting("Minimum rakeback to pay out. Anything below this willt ell the user to go away", SettingValueType.Text, "10", WholeNumberRegex)]
         public static string MoneyRakebackMinimumAmount = "Money.Rakeback.MinimumAmount";
@@ -564,7 +571,8 @@ public static class BuiltIn
         public static string ShuffleDotUsBmjVipLevel = "ShuffleDotUs.BmjVipLevel";
         [BuiltInSetting("Bossman's super secret user ID on .us", SettingValueType.Text, "e2faee09-8ebb-4a22-8793-59aefc8191e5")]
         public static string ShuffleDotUsBmjUserId = "ShuffleDotUs.BmjUserId";
-        [BuiltInSetting("UUID for the current MOTD message UUID", SettingValueType.Text)]
+        [Obsolete]
+        [BuiltInSetting("LEGACY (Sneedchat), no longer used as Ephyra tracks its own MOTD (a pinned message). UUID for the current MOTD message UUID", SettingValueType.Text)]
         public static string KiwiFarmsMotdUuid = "KiwiFarms.MotdUuid";
         [BuiltInSetting("Whether to delete the impersonation attempt instead of just calling it out", SettingValueType.Boolean, "false", BooleanRegex)]
         public static string BotDiscordImpersonationDeleteAttempt = "Bot.DiscordImpersonation.DeleteAttempt";
@@ -597,6 +605,30 @@ public static class BuiltIn
         public static string KasinoPlinkoSize = "Kasino.Plinko.Size";
         [BuiltInSetting("Whether Cecil is enabled", SettingValueType.Boolean, "true", BooleanRegex)]
         public static string KasinoCecilEnabled = "Kasino.Cecil.Enabled";
+        [BuiltInSetting("Whether the rap battle game is enabled", SettingValueType.Boolean, "true", BooleanRegex)]
+        public static string KasinoRapBattleEnabled = "Kasino.RapBattle.Enabled";
+        [BuiltInSetting("How many seconds players have to accept a rap battle, and (once accepted) to submit their verses", SettingValueType.Text, "90", WholeNumberRegex)]
+        public static string KasinoRapBattleTimeout = "Kasino.RapBattle.Timeout";
+        [BuiltInSetting("Percentage of the pot the Kasino keeps as mediator when a rap battle is decided", SettingValueType.Text, "10")]
+        public static string KasinoRapBattleCasinoCutPercent = "Kasino.RapBattle.CasinoCutPercent";
+        [BuiltInSetting("Percentage fee the Kasino keeps when a rap battle is declined or times out and buy-ins are refunded", SettingValueType.Text, "5")]
+        public static string KasinoRapBattleRefundFeePercent = "Kasino.RapBattle.RefundFeePercent";
+        [BuiltInSetting("Minimum bet for a rap battle", SettingValueType.Text, "1", WholeNumberRegex)]
+        public static string KasinoRapBattleMinimumBet = "Kasino.RapBattle.MinimumBet";
+        [BuiltInSetting("Minimum length (in characters) of a rap battle verse, to guard against low-effort one-word entries", SettingValueType.Text, "12", WholeNumberRegex)]
+        public static string KasinoRapBattleMinimumVerseLength = "Kasino.RapBattle.MinimumVerseLength";
+        [BuiltInSetting("Minimum number of bars (sentences separated by full stops) a rap battle verse must contain. There is no maximum", SettingValueType.Text, "3", WholeNumberRegex)]
+        public static string KasinoRapBattleMinimumBars = "Kasino.RapBattle.MinimumBars";
+        [BuiltInSetting("Delay in milliseconds before cleaning up transient rap battle status / error messages", SettingValueType.Text, "15000", WholeNumberRegex)]
+        public static string KasinoRapBattleCleanupDelay = "Kasino.RapBattle.CleanupDelay";
+        [BuiltInSetting("Delay in milliseconds the bot spends 'evaluating' the verses (fake suspense) before revealing a rap battle result", SettingValueType.Text, "3500", WholeNumberRegex)]
+        public static string KasinoRapBattleEvaluatingDelay = "Kasino.RapBattle.EvaluatingDelay";
+        [BuiltInSetting("Path to the editable text file containing the pool of (fictional) rap battle feedback lines. One reason per line, lines starting with # are ignored, {winner}, {loser} and {verse} are substituted", SettingValueType.Text, "rapbattle_feedback.txt")]
+        public static string KasinoRapBattleFeedbackFile = "Kasino.RapBattle.FeedbackFile";
+        [BuiltInSetting("Path to the editable text file containing the pool of rap battle challenge flourishes appended to the challenge message (e.g. 'GET ON STAGE!'). One per line, lines starting with # are ignored, {challenger} and {opponent} are substituted", SettingValueType.Text, "rapbattle_challenges.txt")]
+        public static string KasinoRapBattleChallengeFile = "Kasino.RapBattle.ChallengeFile";
+        [BuiltInSetting("Whether the rap battle cheat code is active. Burned out permanently (set false) the first time both rappers invoke it in the same battle", SettingValueType.Boolean, "true", BooleanRegex)]
+        public static string KasinoRapBattleCheatEnabled = "Kasino.RapBattle.CheatEnabled";
         [BuiltInSetting("Proxy to use when connecting to Kiwi Farms for WS and logging in", SettingValueType.Text)]
         public static string KiwiFarmsProxy = "KiwiFarms.Proxy";
     }

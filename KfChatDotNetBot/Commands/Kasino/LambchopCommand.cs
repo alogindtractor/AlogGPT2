@@ -1,10 +1,10 @@
+using System.Globalization;
 using System.Text.RegularExpressions;
 using KfChatDotNetBot.Extensions;
 using KfChatDotNetBot.Models;
 using KfChatDotNetBot.Models.DbModels;
 using KfChatDotNetBot.Services;
 using KfChatDotNetBot.Settings;
-using KfChatDotNetWsClient.Models.Events;
 
 namespace KfChatDotNetBot.Commands.Kasino;
 
@@ -29,7 +29,6 @@ public class LambchopCommand : ICommand
         MaxInvocations = 3,
         Window = TimeSpan.FromSeconds(15)
     };
-    public bool WhisperCanInvoke => false;
     private static double _houseEdge = 0.015; // house edge hack?
     
     // game assets
@@ -66,9 +65,9 @@ public class LambchopCommand : ICommand
             BuiltIn.Keys.KasinoGameDisabledMessageCleanupDelay, BuiltIn.Keys.KasinoLambchopCleanupDelay,
             BuiltIn.Keys.KasinoLambchopEnabled
         ]);
-        if (message is { IsWhisper: false, MessageUuid: not null })
+        if (message is { RoomType: RoomType.Public, MessageUuid: not null })
         {
-            await botInstance.KfClient.DeleteMessageAsync(message.MessageUuid);
+            await botInstance.KfClient.DeleteMessageAsync(message.MessageUuid, ct: ctx);
         }
         // Check if lambchop is enabled
         var lambchopEnabled = (settings[BuiltIn.Keys.KasinoLambchopEnabled]).ToBoolean();
@@ -76,46 +75,44 @@ public class LambchopCommand : ICommand
         {
             var gameDisabledCleanupDelay= TimeSpan.FromMilliseconds(settings[BuiltIn.Keys.KasinoGameDisabledMessageCleanupDelay].ToType<int>());
             await botInstance.SendChatMessageAsync(
-                $"{user.FormatUsername()}, lambchop is currently disabled.", 
-                true, autoDeleteAfter: gameDisabledCleanupDelay);
+                $"{user.FormatUsername()}, lambchop is currently disabled.", autoDeleteAfter: gameDisabledCleanupDelay);
             return;
         }
 
-        // await botInstance.SendChatMessageAsync($"{user.FormatUsername()}, fuck you", true);
+        // await botInstance.SendChatMessageAsync($"{user.FormatUsername()}, fuck you");
         // return;
         
         var cleanupDelay = TimeSpan.FromMilliseconds(settings[BuiltIn.Keys.KasinoLambchopCleanupDelay].ToType<int>());
         
         if (!arguments.TryGetValue("amount", out var amount))
         {
-            await botInstance.SendChatMessageAsync($"{user.FormatUsername()}, not enough arguments. !lambchop <wager> <number between 1 and {FIELD_LENGTH}>", true, autoDeleteAfter: cleanupDelay);
+            await botInstance.SendChatMessageAsync($"{user.FormatUsername()}, not enough arguments. !lambchop <wager> <number between 1 and {FIELD_LENGTH}>", autoDeleteAfter: cleanupDelay);
             RateLimitService.RemoveMostRecentEntry(user, this);
             return;
         }
         var targetTile = arguments["targetTile"].Success ? Convert.ToInt32(arguments["targetTile"].Value) : FIELD_LENGTH;
         if (targetTile is < 1 or > FIELD_LENGTH)
         {
-            await botInstance.SendChatMessageAsync($"{user.FormatUsername()},  Please choose a target tile between 1 and {FIELD_LENGTH}", true, autoDeleteAfter: cleanupDelay);
+            await botInstance.SendChatMessageAsync($"{user.FormatUsername()},  Please choose a target tile between 1 and {FIELD_LENGTH}", autoDeleteAfter: cleanupDelay);
             RateLimitService.RemoveMostRecentEntry(user, this);
             return;
         }
-        var wager = Convert.ToDecimal(amount.Value);
+        var wager = Convert.ToDecimal(amount.Value, CultureInfo.InvariantCulture);
         var gambler = await Money.GetGamblerEntityAsync(user.Id, ct: ctx);
         if (gambler == null)
             throw new InvalidOperationException($"Caught a null when retrieving gambler for {user.KfUsername}");
         if (gambler.Balance < wager)
         {
             await botInstance.SendChatMessageAsync(
-                $"{user.FormatUsername()}, your balance of {await gambler.Balance.FormatKasinoCurrencyAsync()} isn't enough for this wager.",
-                true, autoDeleteAfter: cleanupDelay);
+                $"{user.FormatUsername()}, your balance of {await gambler.Balance.FormatKasinoCurrencyAsync()} isn't enough for this wager.", autoDeleteAfter: cleanupDelay);
             RateLimitService.RemoveMostRecentEntry(user, this);
             return;
         }
         
-        if (wager == 0)
+        if (wager <= 0)
         {
             await botInstance.SendChatMessageAsync(
-                $"{user.FormatUsername()}, you have to wager more than {await wager.FormatKasinoCurrencyAsync()}", true,
+                $"{user.FormatUsername()}, you have to wager more than {await wager.FormatKasinoCurrencyAsync()}",
                 autoDeleteAfter: cleanupDelay);
             RateLimitService.RemoveMostRecentEntry(user, this);
             return;
@@ -147,7 +144,7 @@ public class LambchopCommand : ICommand
         }
         // first game state
         var lambChopDisplayMessage =
-            await botInstance.SendChatMessageAsync(ConvertLambchopFieldToString(tiles, hazards, true), true,
+            await botInstance.SendChatMessageAsync(ConvertLambchopFieldToString(tiles, hazards, true),
                 autoDeleteAfter: cleanupDelay);
         while (lambChopDisplayMessage.ChatMessageUuid == null)
         {
@@ -292,7 +289,7 @@ public class LambchopCommand : ICommand
         if (win)
         {
             var multi = LambchopPayoutMultiplier(targetTile);
-            var lambchopPayout = Math.Round(wager * multi - wager, 2);
+            var lambchopPayout = wager * multi - wager;
             newBalance = await Money.NewWagerAsync(gambler.Id, wager, lambchopPayout, WagerGame.LambChop, ct: ctx);
             lambchopResultMessage = $"{user.FormatUsername()}, you [B][COLOR={colors[BuiltIn.Keys.KiwiFarmsGreenColor].Value}]WON[/COLOR][/B]" +
                                     $" | Multi {multi} | Balance {await newBalance.FormatKasinoCurrencyAsync()}";
@@ -304,14 +301,14 @@ public class LambchopCommand : ICommand
                                     $", better luck next time | Balance {await newBalance.FormatKasinoCurrencyAsync()}";
             
         }
-        await botInstance.SendChatMessageAsync(lambchopResultMessage, true, autoDeleteAfter: cleanupDelay);
+        await botInstance.SendChatMessageAsync(lambchopResultMessage, autoDeleteAfter: cleanupDelay);
         return;
         
         // hacky local helper function to quickly print the current state of the game field and trigger the frame delay
         async Task UpdateGameAsync(string? updateText = null)
         {
             updateText ??= ConvertLambchopFieldToString(tiles, hazards, false);
-            await botInstance.KfClient.EditMessageAsync(lambChopDisplayMessage.ChatMessageUuid, updateText);
+            await botInstance.KfClient.EditMessageAsync(lambChopDisplayMessage.ChatMessageUuid, updateText, ct: ctx);
             await Task.Delay(TimeSpan.FromMilliseconds(FRAME_DELAY), ctx);
         }
     }
@@ -344,11 +341,9 @@ public class LambchopCommand : ICommand
                 int minDeathTile = Math.Max(0, FIELD_LENGTH - 3);
                 return Money.GetRandomNumber(gambler, minDeathTile, FIELD_LENGTH, incrementMaxParam:false); // return 15 means dying on the last tile xd
             }
-            else
-            {
-                // Player fail, random tile in the path becomes death tile
-                return Money.GetRandomNumber(gambler,0, FIELD_LENGTH, incrementMaxParam:false);
-            }
+
+            // Player fail, random tile in the path becomes death tile
+            return Money.GetRandomNumber(gambler,0, FIELD_LENGTH, incrementMaxParam:false);
         }
 
         // Tiles 1 - 15
@@ -361,7 +356,7 @@ public class LambchopCommand : ICommand
         // game is rigged, manipulate tile placement
         int fairDeathTile = Money.GetRandomNumber(gambler,-1, FIELD_LENGTH, incrementMaxParam:false);
         fairDeathTile = fairDeathTile == -1 ? FIELD_LENGTH + 1 : fairDeathTile; // shit hack, -1 means no death tile, change it to FIELD_LENGTH + 1 to compensate for next check.
-        bool wouldSucceedFairly = fairDeathTile > targetTile;
+        bool wouldSucceedFairly = fairDeathTile >= targetTile;
         fairDeathTile = fairDeathTile == FIELD_LENGTH + 1 ? -1 : fairDeathTile;
         if (wouldSucceedFairly)
         {
@@ -373,13 +368,11 @@ public class LambchopCommand : ICommand
                 if (cruelnessLevel < _houseEdge * 2)
                 {
                     // extra rigged fail, choose tile just before target tile
-                    return targetTile > 1 ? targetTile - 1 : 1;
+                    return targetTile - 1;
                 }
-                else
-                {
-                    // rigging failed, normal tile return
-                    return Money.GetRandomNumber(gambler,-1, targetTile, incrementMaxParam:false);
-                }
+
+                // rigging failed, choose a losing tile in [0, targetTile)
+                return Money.GetRandomNumber(gambler, 0, targetTile, incrementMaxParam: false);
 
             }
             return fairDeathTile;

@@ -10,34 +10,34 @@
     </PropertyGroup>
 
     <ItemGroup>
-      <PackageReference Include="FlareSolverrSharp" Version="3.0.7" />
+      <PackageReference Include="FlareSolverrSharp" Version="5.0.3" />
       <PackageReference Include="Homoglyphic" Version="2.0.1" />
-      <PackageReference Include="HtmlAgilityPack" Version="1.12.4" />
-      <PackageReference Include="Humanizer.Core" Version="3.0.1" />
+      <PackageReference Include="HtmlAgilityPack" Version="1.13.1" />
+      <PackageReference Include="Humanizer.Core" Version="3.0.10" />
       <PackageReference Include="MathNet.Numerics" Version="5.0.0" />
-      <PackageReference Include="Microsoft.EntityFrameworkCore" Version="10.0.3" />
-      <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="10.0.3">
+      <PackageReference Include="Microsoft.EntityFrameworkCore" Version="10.0.16" />
+      <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="10.0.16">
         <PrivateAssets>all</PrivateAssets>
         <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
       </PackageReference>
-      <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.3" />
-      <PackageReference Include="Nerdbank.GitVersioning" Version="3.9.50">
+      <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.16" />
+      <PackageReference Include="Nerdbank.GitVersioning" Version="3.10.94">
         <PrivateAssets>all</PrivateAssets>
         <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
       </PackageReference>
-      <PackageReference Include="NLog" Version="6.1.0" />
-      <PackageReference Include="Raffinert.FuzzySharp" Version="4.0.0" />
+      <PackageReference Include="NLog" Version="6.2.2" />
+      <PackageReference Include="Raffinert.FuzzySharp" Version="7.0.1" />
       <PackageReference Include="RandN" Version="0.5.0" />
       <PackageReference Include="SixLabors.ImageSharp" Version="3.1.12" />
       <PackageReference Include="SixLabors.ImageSharp.Drawing" Version="2.1.7" />
-      <PackageReference Include="StackExchange.Redis" Version="2.11.3" />
-      <PackageReference Include="System.Runtime.Caching" Version="10.0.3" />
-      <PackageReference Include="Websocket.Client" Version="5.3.0" />
+      <PackageReference Include="StackExchange.Redis" Version="3.5.0" />
+      <PackageReference Include="System.Runtime.Caching" Version="10.0.16" />
+      <PackageReference Include="Websocket.Client" Version="5.5.1" />
       <PackageReference Include="Zalgo" Version="0.3.0" />
     </ItemGroup>
 
     <ItemGroup>
-      <ProjectReference Include="..\KfChatDotNetWsClient\KfChatDotNetWsClient.csproj" />
+      <ProjectReference Include="..\EphyraChatClient\EphyraChatClient.csproj" />
       <ProjectReference Include="..\KickWsClient\KickWsClient.csproj" />
     </ItemGroup>
 
@@ -49,6 +49,15 @@
       <Content Include="config.json" />
       <None Remove="NLog.config" />
       <Content Include="NLog.config">
+        <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      </Content>
+      <None Remove="rapbattle_feedback.txt" />
+      <!-- PreserveNewest so admins can edit the feedback pool in the output dir without rebuilds clobbering it -->
+      <None Remove="rapbattle_challenges.txt" />
+      <Content Update="Assets\rapbattle_challenges.txt">
+        <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      </Content>
+      <Content Update="Assets\rapbattle_feedback.txt">
         <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       </Content>
     </ItemGroup>
