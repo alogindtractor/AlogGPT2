@@ -99,10 +99,10 @@ public class LimboCommand : ICommand
         }
         else limboNumber = Convert.ToDecimal(number.Value, CultureInfo.InvariantCulture);
 
-        if (limboNumber <= 1)
+        if (limboNumber < 1.1m)
         {
             //cancel the game if user does not choose a correct number
-            await botInstance.SendChatMessageAsync($"{user.FormatUsername()}, you must choose a number greater than 1", autoDeleteAfter: cleanupDelay);
+            await botInstance.SendChatMessageAsync($"{user.FormatUsername()}, you must choose a number that is at least 1.1", autoDeleteAfter: cleanupDelay);
             RateLimitService.RemoveMostRecentEntry(user, this);
             return;
         }
