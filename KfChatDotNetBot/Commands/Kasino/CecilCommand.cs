@@ -109,9 +109,7 @@ public class CecilCommand : ICommand
             botInstance.BotServices.KasinoShop!.Gambler_Profiles[user.KfId].Difficulty != "")
         {
             var skew = Skew.FromToken(botInstance.BotServices.KasinoShop!.Gambler_Profiles[user.KfId].Difficulty);
-            skew.LossRate = 0;
-            skew.Rig((double)HOUSE_EDGE, 0);
-            result = Cecil.Consult(skew);
+            result = Cecil.Consult(RigToRtp(skew, (double)HOUSE_EDGE));
         }
         else if (!arguments.TryGetValue("maxwin", out var maxWin))
         {
@@ -129,8 +127,7 @@ public class CecilCommand : ICommand
                 return;
             }
             var skew = new BetaSkew(difficulty, mWin, 0);
-            skew.Rig((double)HOUSE_EDGE, 0);
-            result = Cecil.Consult(skew);
+            result = Cecil.Consult(RigToRtp(skew, (double)HOUSE_EDGE));
         }
         
 
@@ -154,5 +151,18 @@ public class CecilCommand : ICommand
         await botInstance.ReplyToUser(message, 
             $"{user.FormatUsername()}, Cecil has determined you are due [color={color}]{await payout.FormatKasinoCurrencyAsync()}[/color] from your wager of {await wager.FormatKasinoCurrencyAsync()}. Balance: {await newBalance.FormatKasinoCurrencyAsync()}", autoDeleteAfter: cleanupDelay);
 
+    }
+
+    private static Skew RigToRtp(Skew skew, double rtp)
+    {
+        const double normalRtp = 0.98;
+        if (skew is BetaSkew b && rtp > normalRtp)
+        {
+            skew = new BetaSkew(b.Weight, b.MaxWin * rtp / normalRtp, 0);
+        }
+
+        skew.LossRate = 0;
+        skew.Rig(rtp, 0);
+        return skew;
     }
 }
