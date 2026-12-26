@@ -87,7 +87,8 @@ public class CecilCommand : ICommand
             await GlobalShopFunctions.CheckProfile(botInstance, user, gambler);
             HOUSE_EDGE += botInstance.BotServices.KasinoShop!.Gambler_Profiles[user.KfId].HouseEdgeModifier;
         }
-        
+
+        HOUSE_EDGE = Math.Max(HOUSE_EDGE, 0.001m);
         var difficulty = 1.0;
         bool customDiff = false;
         double result;
