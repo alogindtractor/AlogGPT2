@@ -91,7 +91,7 @@ public class LimboCommand : ICommand
             HOUSE_EDGE += botInstance.BotServices.KasinoShop.Gambler_Profiles[user.KfId].HouseEdgeModifier;
         }
         //------------------------------------------------------------------------------------------
-
+        HOUSE_EDGE = Math.Max(HOUSE_EDGE, 0.001m);
         if (!arguments.TryGetValue("number", out var number))
         {
             limboNumber = 2;
